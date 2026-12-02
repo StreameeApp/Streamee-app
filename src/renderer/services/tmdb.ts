@@ -224,6 +224,11 @@ interface TmdbMetaData extends TmdbDetail {
     episode_number?: number;
     season_number?: number;
   } | null;
+  last_episode_to_air?: {
+    air_date?: string | null;
+    episode_number?: number;
+    season_number?: number;
+  } | null;
   last_air_date?: string | null;
   images?: { logos?: Array<{ file_path: string; iso_639_1: string | null; vote_average: number }> };
   videos?: { results?: TmdbVideo[] };
@@ -1465,6 +1470,10 @@ export interface TmdbSeriesSchedule {
   inProduction: boolean;
   nextEpisodeAirDate: string | null;
   lastAirDate: string | null;
+  /** Regular (non-special) episodes aired so far; null when it cannot be determined. */
+  airedEpisodeCount: number | null;
+  /** Last aired regular episode as reported by TMDB. */
+  lastAiredEpisode: { season: number; episode: number } | null;
 }
 
 function mapTmdbSeasons(seasons: Array<{
@@ -1489,13 +1498,46 @@ function mapTmdbSeasons(seasons: Array<{
     }));
 }
 
+function getLastAiredRegularEpisode(details: TmdbMetaData): { season: number; episode: number } | null {
+  const season = details.last_episode_to_air?.season_number;
+  const episode = details.last_episode_to_air?.episode_number;
+  if (typeof season === 'number' && season >= 1 && typeof episode === 'number' && episode >= 1) {
+    return { season, episode };
+  }
+  return null;
+}
+
+function countAiredRegularEpisodes(details: TmdbMetaData, seasons: Season[]): number | null {
+  const last = getLastAiredRegularEpisode(details);
+  if (last) {
+    const lastSeason = last.season;
+    const lastEpisode = last.episode;
+    let count = 0;
+    for (const season of seasons) {
+      if (season.season_number < lastSeason) {
+        count += Math.max(0, season.episode_count || 0);
+      } else if (season.season_number === lastSeason) {
+        // Some shows number episodes continuously across seasons; never exceed the season's size.
+        const seasonSize = season.episode_count || 0;
+        count += seasonSize > 0 ? Math.min(lastEpisode, seasonSize) : lastEpisode;
+      }
+    }
+    return count;
+  }
+  // Nothing aired yet, or TMDB did not report the last aired episode.
+  return null;
+}
+
 function mapTmdbSeriesSchedule(details: TmdbMetaData): TmdbSeriesSchedule {
+  const seasons = mapTmdbSeasons(details.seasons || []);
   return {
-    seasons: mapTmdbSeasons(details.seasons || []),
+    seasons,
     status: typeof details.status === 'string' ? details.status : null,
     inProduction: details.in_production === true,
     nextEpisodeAirDate: details.next_episode_to_air?.air_date || null,
     lastAirDate: details.last_air_date || null,
+    airedEpisodeCount: countAiredRegularEpisodes(details, seasons),
+    lastAiredEpisode: getLastAiredRegularEpisode(details),
   };
 }
 
@@ -1505,7 +1547,7 @@ export async function getTmdbSeriesSchedule(
 ): Promise<TmdbSeriesSchedule> {
   try {
     return await getPersistentlyCachedRequest(
-      `tmdb:series-schedule:v1:${tmdbId}`,
+      `tmdb:series-schedule:v3:${tmdbId}`,
       TMDB_SEASON_LIST_CACHE_TTL_MS,
       async () => {
         const cachedDetails = await readPersistentlyCachedValue<TmdbMetaData>(
@@ -1527,6 +1569,8 @@ export async function getTmdbSeriesSchedule(
       inProduction: false,
       nextEpisodeAirDate: null,
       lastAirDate: null,
+      airedEpisodeCount: null,
+      lastAiredEpisode: null,
     };
   }
 }

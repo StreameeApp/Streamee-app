@@ -4,7 +4,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore, MetaPreview, type CatalogInfo } from '../../store';
 import { enrichTmdbItemsById, getTmdbMovies, getTmdbTv } from '../../services/tmdb';
 import { getAnticipatedMovies, getAnticipatedShows, getTrendingMovies, getTrendingShows, hasTraktCredentials } from '../../services/trakt';
-import { pushUnwatchedToTrakt, pushWatchedToTrakt, pushWatchlistToTrakt } from '../../services/trakt-sync';
+import { pushWatchlistToTrakt } from '../../services/trakt-sync';
+import { markMetaUnwatched, markMetaWatched } from '../../services/series-watched';
 import {
   DISCOVERY_CONTENT_CHANGED_EVENT,
   fetchFilteredDiscoveryPage,
@@ -17,6 +18,7 @@ import RatingBadge from '../../components/RatingBadge';
 import { fetchAddonCatalogBatch, type AddonCatalogPage } from '../../services/addon-catalogs';
 import { getSupportedCatalogs, loadInstalledAddons } from '../../services/installed-addons';
 import { usePageScroll } from '../../hooks/usePageScroll';
+import { useFullyWatched } from '../../hooks/useFullyWatched';
 import './Catalog.css';
 
 const CATALOG_PAGE_SIZE = 20;
@@ -198,9 +200,6 @@ const Catalog: React.FC = () => {
     watchlist,
     addToWatchlist,
     removeFromWatchlist,
-    watched,
-    addToWatched,
-    removeFromWatched,
     continueWatching,
     addToContinueWatching,
     catalogScrollPosition,
@@ -219,9 +218,6 @@ const Catalog: React.FC = () => {
     watchlist: state.watchlist,
     addToWatchlist: state.addToWatchlist,
     removeFromWatchlist: state.removeFromWatchlist,
-    watched: state.watched,
-    addToWatched: state.addToWatched,
-    removeFromWatched: state.removeFromWatched,
     continueWatching: state.continueWatching,
     addToContinueWatching: state.addToContinueWatching,
     catalogScrollPosition: state.catalogScrollPosition,
@@ -246,7 +242,7 @@ const Catalog: React.FC = () => {
   const lastLoadRef = useRef(0);
   const initialLoadDone = useRef(false);
   const watchlistIds = useMemo(() => new Set(watchlist.map((item) => item.id)), [watchlist]);
-  const watchedIds = useMemo(() => new Set(watched.map((item) => item.id)), [watched]);
+  const isFullyWatched = useFullyWatched();
   const continueProgressById = useMemo(() => {
     const progressById = new Map<string, number>();
     for (const item of continueWatching) {
@@ -670,7 +666,7 @@ const Catalog: React.FC = () => {
             )}
             {visibleItems.map((item) => {
               const isInWatchlist = watchlistIds.has(item.id);
-              const isWatched = watchedIds.has(item.id);
+              const isWatched = isFullyWatched(item);
               const continueProgress = continueProgressById.get(item.id) ?? null;
 
               return (
@@ -723,16 +719,10 @@ const Catalog: React.FC = () => {
                         onClick={async (e) => {
                           e.stopPropagation();
                           if (isWatched) {
-                            removeFromWatched(item.id);
-                            if (useStore.getState().traktConnected) {
-                              await pushUnwatchedToTrakt(item);
-                            }
+                            await markMetaUnwatched(item);
                           } else {
                             const watchedMeta = { id: item.id, type: item.type, name: item.name, poster: item.poster, background: item.background, year: item.year, imdbId: item.imdbId, rating: item.rating, ratingSource: item.ratingSource, metadataSource: item.metadataSource, addonInstallationId: item.addonInstallationId, watchedAt: new Date().toISOString() };
-                            addToWatched(watchedMeta);
-                            if (useStore.getState().traktConnected) {
-                              await pushWatchedToTrakt(watchedMeta);
-                            }
+                            await markMetaWatched(watchedMeta);
                           }
                         }}
                         title={isWatched ? 'Mark as Unwatched' : 'Mark as Watched'}

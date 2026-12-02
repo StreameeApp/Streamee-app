@@ -14,13 +14,16 @@ import { getEnabledStreamAddons } from '../../services/installed-addons';
 import { fetchAddonMetaDetails } from '../../services/addon-catalogs';
 import { resolveTmdbImdbId } from '../../services/tmdb-identity';
 import { getRelatedRecommendations, getTraktSentiments, hasTraktCredentials, type TraktSentiments } from '../../services/trakt';
-import { pushEpisodeWatchedToTrakt, pushEpisodeUnwatchedToTrakt, pushSeasonWatchedToTrakt, pushUnwatchedToTrakt, pushWatchedToTrakt, pushWatchlistToTrakt } from '../../services/trakt-sync';
+import { pushEpisodeWatchedToTrakt, pushEpisodeUnwatchedToTrakt, pushSeasonWatchedToTrakt, pushUnwatchedToTrakt, pushWatchlistToTrakt } from '../../services/trakt-sync';
 import { sortEpisodes } from '../../services/torrent-utils';
 import { createPerformanceTrace } from '../../services/performance';
 import { ensureXrelQualityForItem } from '../../services/xrel';
 import XrelQualityBadge from '../../components/XrelQualityBadge';
 import RatingBadge from '../../components/RatingBadge';
 import { useCachedPageScroll } from '../../hooks/usePageScroll';
+import { refreshSeriesAiredEpisodeCounts } from '../../services/aired-episode-counts';
+import { markMetaUnwatched, markMetaWatched } from '../../services/series-watched';
+import { useFullyWatched } from '../../hooks/useFullyWatched';
 import './MetaDetails.css';
 
 type SortBy = 'seeds' | 'size' | 'quality';
@@ -681,6 +684,16 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
 
   const isInWatchlist = watchlist.some((m) => m.id === meta.id);
   const isMarkedWatched = watched.some((m) => m.id === meta.id);
+  const isFullyWatched = useFullyWatched();
+  // Same rule as the poster greyout: TV shows count as watched once every aired episode is.
+  const isTitleWatched = isFullyWatched(meta);
+
+  useEffect(() => {
+    // Refresh this show's aired episode count so the watched greyout picks up new episodes.
+    if (isTvShow && !isAddonMetadata && tmdbId) {
+      void refreshSeriesAiredEpisodeCounts([tmdbId]);
+    }
+  }, [isAddonMetadata, isTvShow, tmdbId]);
 
   const showRecommendationsSection =
     recommendationsLoading || recommendations.length > 0 || recommendationDebugState === 'empty' || recommendationDebugState === 'error';
@@ -1831,7 +1844,9 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
           (c) => c.metaId !== meta.id && c.metaId !== continueWatchingMetaId
         );
         useStore.getState().setContinueWatching(updated);
-        if (isMarkedWatched) {
+        // Rewatching a movie clears its history entry. For TV shows a show-level removal would
+        // erase every watched episode (locally on next sync and on Trakt), so episodes are kept.
+        if (isMarkedWatched && !isTvShow) {
           removeFromWatched(meta.id);
           if (traktConnected && !isAddonMetadata) {
             void pushUnwatchedToTrakt(meta);
@@ -2035,18 +2050,12 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
       watchedAt: new Date().toISOString()
     };
 
-    if (isMarkedWatched) {
-      removeFromWatched(meta.id);
-      if (traktConnected && !isAddonMetadata) {
-        await pushUnwatchedToTrakt(meta);
-      }
+    if (isTitleWatched) {
+      await markMetaUnwatched(watchedMeta);
       return;
     }
 
-    useStore.getState().addToWatched(watchedMeta);
-    if (traktConnected && !isAddonMetadata) {
-      await pushWatchedToTrakt(watchedMeta);
-    }
+    await markMetaWatched(watchedMeta);
   };
 
   const handleRecommendationClick = (item: MetaPreview) => {
@@ -2364,11 +2373,11 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
                       {isInWatchlist ? 'In Watchlist' : 'Add to Watchlist'}
                     </button>
                     <button
-                      className={`meta-btn ${isMarkedWatched ? 'meta-btn-watched' : ''}`}
+                      className={`meta-btn ${isTitleWatched ? 'meta-btn-watched' : ''}`}
                       onClick={() => { void handleToggleWatched(); }}
                     >
                       <FiCheck />
-                      {isMarkedWatched ? 'Remove From History' : 'Mark Watched'}
+                      {isTitleWatched ? 'Remove From History' : 'Mark Watched'}
                     </button>
                   </div>
                 </div>

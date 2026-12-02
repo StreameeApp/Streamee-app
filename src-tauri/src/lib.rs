@@ -3,6 +3,8 @@ mod api_keys;
 mod audio_normalizer;
 mod credential_vault;
 mod discord_presence;
+#[cfg(target_os = "windows")]
+mod fullscreen_guard;
 mod imdb_dataset;
 mod intro_skipper;
 mod introdb;
@@ -7426,6 +7428,11 @@ async fn launch_mpv_process(
             .env("STREAMEE_RIFE_GPU_STREAMS", rife_gpu_streams.to_string())
             .env("STREAMEE_RIFE_PROCESSING_MODE", rife_processing_mode)
             .env("STREAMEE_RIFE_SCALE", rife_scale)
+            // Frame deadlines are derived from MPV's output request queue.
+            .env(
+                "STREAMEE_RIFE_QUEUE_FRAMES",
+                rife_filter_concurrency.to_string(),
+            )
             .env("STREAMEE_RIFE_REALTIME", "1")
             .env("STREAMEE_RIFE_STATE_DIR", std::env::temp_dir());
     }
@@ -7613,7 +7620,9 @@ fn detect_windows_hdr_for_app_window_inner(app: &AppHandle) -> Result<bool, Stri
 }
 
 #[cfg(target_os = "windows")]
-fn get_main_window_hwnd(app: &AppHandle) -> Result<windows::Win32::Foundation::HWND, String> {
+pub(crate) fn get_main_window_hwnd(
+    app: &AppHandle,
+) -> Result<windows::Win32::Foundation::HWND, String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
@@ -7725,7 +7734,9 @@ pub(crate) fn restore_auto_enabled_hdr_after_mpv_exit(app: &AppHandle) {
 }
 
 #[cfg(target_os = "windows")]
-fn find_mpv_window_by_pid(pid: u32) -> Result<Option<windows::Win32::Foundation::HWND>, String> {
+pub(crate) fn find_mpv_window_by_pid(
+    pid: u32,
+) -> Result<Option<windows::Win32::Foundation::HWND>, String> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{

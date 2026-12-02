@@ -6,6 +6,7 @@ import { pushWatchlistToTrakt } from '../../services/trakt-sync';
 import XrelQualityBadge from '../../components/XrelQualityBadge';
 import RatingBadge from '../../components/RatingBadge';
 import { usePageScroll } from '../../hooks/usePageScroll';
+import { useFullyWatched } from '../../hooks/useFullyWatched';
 import './Watchlist.css';
 
 const ITEMS_PER_PAGE = 20;
@@ -30,12 +31,13 @@ function formatRelativeTime(dateStr: string): string {
 }
 
 const Watchlist: React.FC = () => {
-  const { watchlist, watched, setWatchlist, removeFromWatchlist, setSelectedMeta, continueWatching, watchlistScrollPosition, setWatchlistScrollPosition, watchlistPage, setWatchlistPage, watchlistFilter, traktConnected } = useStore();
+  const { watchlist, setWatchlist, removeFromWatchlist, setSelectedMeta, continueWatching, watchlistScrollPosition, setWatchlistScrollPosition, watchlistPage, setWatchlistPage, watchlistFilter, traktConnected } = useStore();
   const [page, setPage] = useState(watchlistPage);
   const [filter, setFilter] = useState<'all' | 'movies' | 'shows'>(watchlistFilter);
   const loadingRef = useRef(false);
-  const watchedIds = useMemo(() => new Set(watched.map(item => item.id)), [watched]);
-  const watchedItems = useMemo(() => watchlist.filter(item => watchedIds.has(item.id)), [watchlist, watchedIds]);
+  const isFullyWatched = useFullyWatched();
+  const watchedItems = useMemo(() => watchlist.filter(item => isFullyWatched(item)), [watchlist, isFullyWatched]);
+  const watchedItemIds = useMemo(() => new Set(watchedItems.map(item => item.id)), [watchedItems]);
 
   // Sort by listedAt (most recent first), then filter
   const sortedWatchlist = useMemo(() => {
@@ -84,7 +86,7 @@ const Watchlist: React.FC = () => {
   };
 
   const handleRemoveWatched = () => {
-    setWatchlist(watchlist.filter(item => !watchedIds.has(item.id)));
+    setWatchlist(watchlist.filter(item => !watchedItemIds.has(item.id)));
     if (traktConnected) {
       watchedItems.forEach(item => {
         pushWatchlistToTrakt(item, 'remove').catch(console.error);
@@ -210,7 +212,7 @@ const Watchlist: React.FC = () => {
         <div className="watchlist-grid">
           {displayedItems.map((item) => (
             <div key={item.id} className="watchlist-item">
-              <div className={`watchlist-poster ${watchedIds.has(item.id) ? 'watched' : ''}`} onClick={() => handlePlay(item)}>
+              <div className={`watchlist-poster ${watchedItemIds.has(item.id) ? 'watched' : ''}`} onClick={() => handlePlay(item)}>
                 {item.poster ? (
                   <img src={item.poster} alt={item.name} />
                 ) : (

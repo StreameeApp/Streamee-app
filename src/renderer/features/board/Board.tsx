@@ -5,8 +5,6 @@ import { enrichTmdbItemsById, EpisodeDetail, getTmdbBoardCatalogs, getTmdbEpisod
 import { getAnticipatedMovies, getAnticipatedShows, getTrendingMovies, getTrendingShows, hasTraktCredentials } from '../../services/trakt';
 import {
   getStartupTraktSyncState,
-  pushUnwatchedToTrakt,
-  pushWatchedToTrakt,
   pushWatchlistToTrakt,
   subscribeStartupTraktSyncState,
 } from '../../services/trakt-sync';
@@ -29,6 +27,8 @@ import { getUpNextNoResultCachePolicy, UP_NEXT_RESOLVED_RESULT_CACHE_TTL_MS } fr
 import { fetchAddonCatalogPage } from '../../services/addon-catalogs';
 import { getSupportedCatalogs, loadInstalledAddons } from '../../services/installed-addons';
 import { usePageScroll } from '../../hooks/usePageScroll';
+import { useFullyWatched } from '../../hooks/useFullyWatched';
+import { markMetaUnwatched, markMetaWatched } from '../../services/series-watched';
 import './Board.css';
 
 function formatRelativeTime(dateStr: string): string {
@@ -330,7 +330,8 @@ const Board: React.FC = () => {
     getStartupTraktSyncState,
     getStartupTraktSyncState,
   );
-  const { setSelectedMeta, continueWatching, continueWatchingView, continueWatchingViewFingerprint, continueWatchingViewUpdatedAt, setContinueWatchingView, setContinueWatchingViewRefresh, addToContinueWatching, removeFromContinueWatching, setSelectedCatalog, setCatalogItems, setCatalogPage, setCatalogCacheKey, watchlist, addToWatchlist, removeFromWatchlist, watched, addToWatched, removeFromWatched, boardScrollPosition, setBoardScrollPosition, traktConnected, watchedEpisodes, setCatalogSourceInstallationId } = useStore();
+  const { setSelectedMeta, continueWatching, continueWatchingView, continueWatchingViewFingerprint, continueWatchingViewUpdatedAt, setContinueWatchingView, setContinueWatchingViewRefresh, addToContinueWatching, removeFromContinueWatching, setSelectedCatalog, setCatalogItems, setCatalogPage, setCatalogCacheKey, watchlist, addToWatchlist, removeFromWatchlist, watched, boardScrollPosition, setBoardScrollPosition, traktConnected, watchedEpisodes, setCatalogSourceInstallationId } = useStore();
+  const isFullyWatched = useFullyWatched();
   const continueRefreshFingerprint = useMemo(
     () => buildContinueViewFingerprint(continueWatching, watched, watchedEpisodes),
     [continueWatching, watched, watchedEpisodes],
@@ -1409,9 +1410,8 @@ const Board: React.FC = () => {
                 className="board-item"
                 onClick={() => handleContinueItemClick(item)}
               >
-                <div 
-                  className={`board-item-poster ${item.type === 'movie' && watched.some(w => w.id === item.metaId) ? 'watched' : ''}`}
-                >
+                {/* Continue Watching items are in progress by definition, so they are never greyed out. */}
+                <div className="board-item-poster">
                   {item.poster ? (
                     <img 
                       src={getPosterUrl(item.poster)} 
@@ -1494,7 +1494,7 @@ const Board: React.FC = () => {
                 className="board-item"
                 onClick={() => handleItemClick(item)}
               >
-                <div className={`board-item-poster ${watched.some(w => w.id === item.id) ? 'watched' : ''}`}>
+                <div className={`board-item-poster ${isFullyWatched(item) ? 'watched' : ''}`}>
                   {item.poster ? (
                     <img 
                       src={getPosterUrl(item.poster)} 
@@ -1532,25 +1532,19 @@ const Board: React.FC = () => {
                     </button>
                     {!catalog.hideWatchedToggle && (
                       <button 
-                        className={`board-item-action ${watched.some(w => w.id === item.id) ? 'active' : ''}`}
+                        className={`board-item-action ${isFullyWatched(item) ? 'active' : ''}`}
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (watched.some(w => w.id === item.id)) {
-                            removeFromWatched(item.id);
-                            if (useStore.getState().traktConnected) {
-                              await pushUnwatchedToTrakt(item);
-                            }
+                          if (isFullyWatched(item)) {
+                            await markMetaUnwatched(item);
                           } else {
                             const watchedMeta = { id: item.id, type: item.type, name: item.name, poster: item.poster, background: item.background, year: item.year, imdbId: item.imdbId, rating: item.rating, ratingSource: item.ratingSource, metadataSource: item.metadataSource, addonInstallationId: item.addonInstallationId, watchedAt: new Date().toISOString() };
-                            addToWatched(watchedMeta);
-                            if (useStore.getState().traktConnected) {
-                              await pushWatchedToTrakt(watchedMeta);
-                            }
+                            await markMetaWatched(watchedMeta);
                           }
                         }}
-                        title={watched.some(w => w.id === item.id) ? 'Mark as Unwatched' : 'Mark as Watched'}
+                        title={isFullyWatched(item) ? 'Mark as Unwatched' : 'Mark as Watched'}
                       >
-                        {watched.some(w => w.id === item.id) ? <FiEyeOff /> : <FiEye />}
+                        {isFullyWatched(item) ? <FiEyeOff /> : <FiEye />}
                       </button>
                     )}
                   </div>

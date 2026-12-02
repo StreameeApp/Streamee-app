@@ -4,7 +4,10 @@ import ast
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
+from collections import deque
+from concurrent.futures import wait as futures_wait
 from threading import Lock
 import unittest
 from types import SimpleNamespace
@@ -22,13 +25,20 @@ class Clock:
 
 def load_guard(clock, core=None, vs=None):
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
-    definitions = [node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))
-                   and node.name in {"RifePlaybackGuard", "guard_playback", "frame_color_properties", "color_conversion_supported"}]
-    assert len(definitions) == 4
-    namespace = {"Lock": Lock, "monotonic": clock, "core": core, "vs": vs,
-                 "matrix_names": dict.fromkeys((1, 4, 5, 6, 7, 9, 10, 12, 13, 14))}
+    names = {"RifePlaybackGuard", "guard_playback", "frame_color_properties", "color_conversion_supported"}
+    definitions = [
+        node for node in tree.body
+        if (isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names)
+        or (isinstance(node, ast.Assign) and any(getattr(target, "id", None) == "RIFE_INPUT_WAIT" for target in node.targets))
+    ]
+    assert len(definitions) == 5
+    namespace = {"Lock": Lock, "deque": deque, "futures_wait": futures_wait, "monotonic": clock,
+                 "core": core, "vs": vs, "matrix_names": dict.fromkeys((1, 4, 5, 6, 7, 9, 10, 12, 13, 14))}
     exec(compile(ast.Module(body=definitions, type_ignores=[]), str(SCRIPT), "exec"), namespace)
     return namespace
+
+
+DURATION = 1 / 48
 
 
 class PlaybackGuardTests(unittest.TestCase):
@@ -36,190 +46,236 @@ class PlaybackGuardTests(unittest.TestCase):
         self.clock = Clock()
         self.guard_type = load_guard(self.clock)["RifePlaybackGuard"]
 
-    def warm_up(self, guard, multiplier=2, start=0, cold_first=0.0):
-        duration = 1 / (24 * multiplier)
-        first_generated = True
-        for batch in range(start, start + 1200, 12):
-            for n in range(batch, batch + 12):
-                self.assertTrue(guard.request(n, duration))
-            for n in range(batch, batch + 12):
-                if n % multiplier:
-                    self.clock.now += cold_first if first_generated and cold_first else 0.015
-                    first_generated = False
-                else:
-                    self.clock.now += 0.001
-                guard.complete(n)
-                self.assertFalse(guard.recovering)
-            if not guard.trial:
-                return batch + 12
-        self.fail("a healthy parallel pipeline must finish its startup/recovery trial")
+    def play(self, guard, start, count, latency, duration=DURATION):
+        """Issue, complete and deliver frames at the playback rate."""
+        shown = []
+        for n in range(start, start + count):
+            self.clock.now += duration / guard.speed
+            kind = guard.issue(n, duration)
+            if kind is None:
+                guard.delivered(n, False)
+                shown.append(False)
+                continue
+            deadline = guard.deadline(n)
+            self.clock.now += latency
+            on_time = deadline is not None and self.clock.now <= deadline
+            guard.completed(n)
+            if kind == "race":
+                guard.delivered(n, on_time)
+                shown.append(on_time)
+            self.clock.now -= latency
+        return shown
 
-    def overload(self, guard, multiplier=2):
-        start = self.warm_up(guard, multiplier)
-        n = start + 1
-        self.assertTrue(guard.request(n, 1 / (24 * multiplier)))
-        self.clock.now += 0.4
-        guard.complete(n)
-        self.assertTrue(guard.recovering)
-        return n + 1
+    def warm_guard(self, multiplier=2, queue_frames=8):
+        guard = self.guard_type(multiplier, 2, queue_frames)
+        shown = self.play(guard, 0, 48, 0.02)
+        self.assertFalse(any(shown[:multiplier]), "frames queued behind engine initialization show source frames")
+        self.assertTrue(all(shown[multiplier:]))
+        self.assertEqual(guard.snapshot()["mode"], "interpolating")
+        return guard
 
-    def test_cold_start_does_not_disable_a_healthy_parallel_pipeline(self):
+    def overload(self, guard, start=48):
+        for n in (start + 1, start + 3):
+            self.assertEqual(guard.issue(n, DURATION), "race")
+            self.clock.now += 0.3
+            guard.delivered(n, False)
+        self.assertEqual(guard.state, "fallback")
+        guard.completed(start + 1)
+        guard.completed(start + 3)
+        return start + 5
+
+    def test_healthy_playback_shows_every_interpolated_frame(self):
         for multiplier in (2, 3):
-            guard = self.guard_type(multiplier, 2)
-            self.warm_up(guard, multiplier, cold_first=1.8)
-            self.assertFalse(guard.trial)
-            self.assertFalse(guard.recovering)
+            for queue in (4, 8):
+                guard = self.guard_type(multiplier, 2, queue)
+                shown = self.play(guard, 0, 300, 0.02, duration=1 / (24 * multiplier))
+                self.assertTrue(all(shown[multiplier:]))
+                self.assertEqual(guard.state, "interpolating")
+                self.assertFalse(guard.inflight)
 
-    def test_healthy_playback_keeps_all_interpolation(self):
-        for multiplier in (2, 3):
-            for streams in (1, 2):
-                guard = self.guard_type(multiplier, streams)
-                duration = 1 / (24 * multiplier)
-                for n in range(300):
-                    self.clock.now = n * duration
-                    self.assertTrue(guard.request(n, duration))
-                    self.clock.now += 0.001
-                    guard.complete(n)
-                self.assertFalse(guard.recovering)
-                self.assertFalse(guard.pending)
+    def test_deadline_is_the_queue_depth_minus_one_frame(self):
+        guard = self.guard_type(2, 2, 8)
+        self.assertAlmostEqual(guard.budget(DURATION), 7 * DURATION)
+        guard.set_speed(2.0)
+        self.assertAlmostEqual(guard.budget(DURATION), 3.5 * DURATION)
+        self.assertAlmostEqual(self.guard_type(2, 1, 1).budget(DURATION), 0.75 * DURATION)
 
-    def test_overload_skips_work_instead_of_extending_the_queue(self):
-        guard = self.guard_type(2, 2)
+    def test_cold_start_lateness_does_not_disable_interpolation(self):
+        guard = self.guard_type(2, 2, 8)
+        for n in range(8):
+            self.assertEqual(guard.issue(n, DURATION), "race")
+        self.assertEqual(guard.snapshot()["mode"], "trial")
+        self.assertIsNone(guard.deadline(1), "cold inference must not delay the picture")
+        self.clock.now += 0.2
+        for n in range(8):
+            guard.delivered(n, False)
+        self.assertIsNone(guard.issue(8, DURATION), "a full cold queue must not grow")
+        guard.completed(0)
+        self.assertFalse(guard.warm, "original slots do not prove TensorRT is initialized")
+        self.clock.now += 1.6
+        for n in range(8):
+            guard.completed(n)
+        self.assertEqual(guard.state, "interpolating")
+        self.assertTrue(all(self.play(guard, 9, 48, 0.02)))
+        self.assertEqual(guard.snapshot()["mode"], "interpolating")
+
+    def test_repeated_misses_switch_to_source_frames_without_waiting(self):
+        guard = self.warm_guard()
         start = self.overload(guard)
-        now = self.clock.now
-        retry_at = guard.retry_at
-        for n in range(start, start + 88):
-            self.clock.now = now + (n - start) / 48
-            self.assertFalse(guard.request(n, 1 / 48))
-            guard.complete(n)
-        self.assertEqual(guard.retry_at, retry_at, "fallback must not extend its own cooldown")
+        self.assertEqual(guard.snapshot()["fallbackReason"], "processing")
+        for n in range(start, start + 60):
+            self.assertIsNone(guard.issue(n, DURATION), "fallback must not queue more GPU work")
+            self.assertIsNone(guard.deadline(n))
+            guard.delivered(n, False)
 
-    def test_recovery_accepts_cold_latency_when_parallel_throughput_is_healthy(self):
+    def test_frames_already_queued_stop_waiting_once_overloaded(self):
+        guard = self.warm_guard()
+        for n in range(100, 104):
+            self.assertEqual(guard.issue(n, DURATION), "race")
+        self.clock.now += 0.3
+        guard.delivered(100, False)
+        guard.delivered(101, False)
+        self.assertEqual(guard.state, "fallback")
+        self.assertIsNone(guard.deadline(102))
+
+    def test_an_isolated_miss_is_tolerated(self):
+        guard = self.warm_guard()
+        n = 48
+        for _ in range(5):
+            self.assertEqual(guard.issue(n, DURATION), "race")
+            self.clock.now += 0.3
+            guard.completed(n)
+            guard.delivered(n, False)
+            self.assertTrue(all(self.play(guard, n + 1, 60, 0.02)))
+            n += 61
+        self.assertEqual(guard.state, "interpolating")
+
+    def test_a_full_gpu_backlog_counts_as_a_miss(self):
+        guard = self.warm_guard(queue_frames=4)
+        for n in range(48, 52):
+            self.assertEqual(guard.issue(n, DURATION), "race")
+        self.assertIsNone(guard.issue(52, DURATION))
+        self.clock.now += 0.05
+        self.assertIsNone(guard.issue(53, DURATION))
+        self.assertEqual(guard.state, "fallback")
+
+    def test_recovery_probes_without_showing_frames_then_resumes(self):
         messages = []
-        guard = self.guard_type(3, 2, report=messages.append)
-        start = self.overload(guard, 3)
+        guard = self.guard_type(3, 2, 8, report=messages.append)
+        self.play(guard, 0, 48, 0.02, duration=1 / 72)
+        start = self.overload(guard)
         self.clock.now = guard.retry_at + 0.01
-        # A 140 ms isolated frame failed the old 33 ms recovery limit at 3x,
-        # even though the warmed parallel pipeline can sustain playback.
-        self.warm_up(guard, 3, start=start, cold_first=0.14)
-        self.assertFalse(guard.recovering)
-        self.assertFalse(guard.trial)
+        self.assertEqual(guard.issue(start, 1 / 72), "shadow")
+        self.assertIsNone(guard.deadline(start), "a probe must never delay the picture")
+        self.assertEqual(guard.snapshot()["mode"], "trial")
+        guard.completed(start)
+        self.play(guard, start + 1, 72, 0.03, duration=1 / 72)
+        self.assertEqual(guard.state, "interpolating")
         self.assertEqual(len(messages), 2)
+        self.assertTrue(all(self.play(guard, start + 80, 48, 0.03, duration=1 / 72)))
 
-    def test_slow_retries_back_off_and_wait_for_old_work(self):
-        guard = self.guard_type(2, 2)
-        start = self.warm_up(guard)
-        self.assertTrue(guard.request(start + 1, 1 / 48))
-        self.assertTrue(guard.request(start + 3, 1 / 48))
-        self.clock.now += 0.4
-        guard.complete(start + 1)
-        self.clock.now = guard.retry_at + 0.01
-        self.assertFalse(guard.request(start + 5, 1 / 48), "old inference must drain before retrying")
-        guard.complete(start + 5)
-        guard.complete(start + 3)
-        n = start + 7
-        for delay in (4.0, 8.0, 15.0):
+    def test_failed_probes_back_off(self):
+        guard = self.warm_guard()
+        n = self.overload(guard)
+        for delay in (4.0, 8.0, 15.0, 15.0):
             self.clock.now = guard.retry_at + 0.01
             for _ in range(3):
-                self.assertTrue(guard.request(n, 1 / 48))
+                kind = guard.issue(n, DURATION)
+                if kind is None:
+                    break
+                self.assertEqual(kind, "shadow")
                 self.clock.now += 0.4
-                guard.complete(n)
-                n += 2
-            self.assertTrue(guard.recovering)
+                guard.completed(n)
+                n += 1
+            self.assertEqual(guard.state, "fallback")
             self.assertAlmostEqual(guard.retry_at - self.clock.now, delay)
 
-    def test_pause_and_buffering_do_not_look_like_overload(self):
-        guard = self.guard_type(2, 2)
-        start = self.warm_up(guard)
-        for n in range(start, start + 30):
+    def test_probes_wait_for_abandoned_inference_to_drain(self):
+        guard = self.warm_guard()
+        for n in (48, 49):
+            self.assertEqual(guard.issue(n, DURATION), "race")
+            self.clock.now += 0.3
+            guard.delivered(n, False)
+        self.assertEqual(guard.state, "fallback")
+        self.clock.now = guard.retry_at + 0.01
+        self.assertIsNone(guard.issue(50, DURATION), "old inference must drain before retrying")
+        guard.completed(48)
+        guard.completed(49)
+        self.assertEqual(guard.issue(51, DURATION), "shadow")
+
+    def test_sustained_health_resets_the_backoff(self):
+        guard = self.warm_guard()
+        n = self.overload(guard)
+        self.clock.now = guard.retry_at + 0.01
+        self.play(guard, n, 60, 0.02)
+        self.assertEqual(guard.state, "interpolating")
+        self.assertEqual(guard.retry_delay, 4.0)
+        self.play(guard, n + 60, 400, 0.02)
+        self.assertEqual(guard.retry_delay, 2.0)
+
+    def test_late_input_does_not_count_against_inference(self):
+        guard = self.warm_guard()
+        self.assertEqual(guard.issue(48, DURATION), "race")
+        issued = self.clock.now
+        self.clock.now += 2.0  # Network buffering delays the next source frame.
+        self.assertAlmostEqual(guard.deadline(48, input_ready=self.clock.now) - self.clock.now,
+                               guard.budget(DURATION))
+        self.assertAlmostEqual(guard.deadline(48, input_ready=issued - 1), issued + guard.budget(DURATION))
+
+    def test_pause_does_not_look_like_overload(self):
+        guard = self.warm_guard()
+        n = 48
+        for _ in range(30):
             self.clock.now += 30.0
-            self.assertTrue(guard.request(n, 1 / 48))
-            guard.complete(n)
-        self.assertFalse(guard.recovering)
+            self.assertTrue(all(self.play(guard, n, 2, 0.02)))
+            n += 2
+        self.assertEqual(guard.state, "interpolating")
 
-    def test_slow_playback_does_not_accumulate_false_lateness(self):
-        guard = self.guard_type(2, 2)
-        start = self.warm_up(guard)
-        now = self.clock.now
-        for n in range(start, start + 240):
-            self.clock.now = now + (n - start) / 24  # Half speed with a 48 fps output timeline.
-            self.assertTrue(guard.request(n, 1 / 48))
-            self.clock.now += 0.001
-            guard.complete(n)
-        self.assertFalse(guard.recovering)
-        self.clock.now += 0.01
-        self.assertTrue(guard.request(start + 241, 1 / 48))
-        self.clock.now += 0.4
-        guard.complete(start + 241)
-        self.assertTrue(guard.recovering, "healthy playback must not bank unlimited time credit")
-
-    def test_parallel_requests_and_completions_can_be_out_of_order(self):
-        for multiplier in (2, 3):
-            guard = self.guard_type(multiplier, 2)
-            duration = 1 / (24 * multiplier)
-            start = self.warm_up(guard, multiplier)
-            now = self.clock.now
-            for batch in range(start, start + 240, 12):
-                self.clock.now = now + (batch - start) * duration
-                order = [batch + i for i in (7, 4, 0, 11, 2, 6, 9, 5, 3, 1, 10, 8)]
-                for n in order:
-                    self.assertTrue(guard.request(n, duration))
-                self.clock.now += 0.01
-                for n in reversed(order):
-                    guard.complete(n)
-            self.assertFalse(guard.recovering)
-            self.assertFalse(guard.pending)
-
-    def test_late_input_while_other_work_is_pending_also_sheds_work(self):
-        guard = self.guard_type(2, 2)
-        start = self.warm_up(guard)
-        self.assertTrue(guard.request(start, 1 / 48))
-        self.clock.now += 0.3
-        self.assertFalse(guard.request(start + 1, 1 / 48))
-        guard.complete(start + 1)
-        guard.complete(start)
-
-    def test_half_speed_accepts_capacity_below_the_nominal_source_rate(self):
-        guard = self.guard_type(2, 1)
+    def test_slow_playback_extends_and_fast_playback_shortens_the_deadline(self):
+        guard = self.warm_guard()
         guard.set_speed(0.5)
-        for group in range(120):
-            self.clock.now = group / 12
-            self.assertTrue(guard.request(2 * group, 1 / 48))
-            self.assertTrue(guard.request(2 * group + 1, 1 / 48))
-            self.clock.now += 0.001
-            guard.complete(2 * group)
-            self.clock.now += 0.06
-            guard.complete(2 * group + 1)
-            self.assertFalse(guard.recovering)
-        self.assertFalse(guard.trial)
+        self.assertTrue(all(self.play(guard, 48, 120, 0.2)))
+        guard.set_speed(2.0)
+        self.play(guard, 200, 24, 0.2)
+        self.assertEqual(guard.state, "fallback")
 
     def test_speed_changes_retest_a_previously_overloaded_pipeline(self):
-        guard = self.guard_type(2, 1)
-        self.overload(guard)
+        guard = self.warm_guard()
+        start = self.overload(guard)
         guard.set_speed(0.5)
-        self.assertFalse(guard.recovering)
-        self.assertTrue(guard.trial)
+        self.assertEqual(guard.issue(start, DURATION), "shadow")
 
-    def test_variable_durations_can_arrive_out_of_order_without_false_lag(self):
-        guard = self.guard_type(2, 2)
-        start = self.warm_up(guard)
-        self.assertTrue(guard.request(start + 11, 1 / 48))
-        self.assertTrue(guard.request(start, 0.5))
+    def test_out_of_order_completion_and_variable_durations(self):
+        guard = self.warm_guard()
+        order = [55, 51, 48, 53, 49, 54, 50, 52]
+        for n in order:
+            self.assertEqual(guard.issue(n, 0.5 if n == 48 else DURATION), "race")
         self.clock.now += 0.01
-        guard.complete(start + 11)
-        guard.complete(start)
-        self.assertFalse(guard.recovering)
+        for n in reversed(order):
+            guard.completed(n)
+        for n in sorted(order):
+            self.assertLessEqual(self.clock.now, guard.deadline(n))
+            guard.delivered(n, True)
+        self.assertEqual(guard.state, "interpolating")
+        self.assertFalse(guard.inflight or guard.awaiting)
 
-    def test_sustained_capacity_is_monitored_after_startup(self):
-        guard = self.guard_type(2, 1)
-        start = self.warm_up(guard)
-        for n in range(start + 1, start + 80, 2):
-            guard.request(n, 1 / 48)
-            self.clock.now += 0.06
-            guard.complete(n)
-            if guard.recovering:
-                break
-        self.assertTrue(guard.recovering)
+    def test_color_bypass_is_reported_and_clears_with_supported_frames(self):
+        guard = self.warm_guard()
+        self.assertIsNone(guard.issue(48, DURATION, use_source=True))
+        snapshot = guard.snapshot()
+        self.assertEqual((snapshot["mode"], snapshot["fallbackReason"]), ("fallback", "color-metadata"))
+        self.assertEqual(guard.issue(49, DURATION), "race")
+        self.assertEqual(guard.snapshot()["mode"], "interpolating")
+
+    def test_failed_inference_is_not_a_successful_probe(self):
+        guard = self.warm_guard()
+        n = self.overload(guard)
+        self.clock.now = guard.retry_at + 0.01
+        guard.issue(n, DURATION)
+        guard.completed(n)
+        guard.issue(n + 1, DURATION)
+        guard.completed(n + 1, ok=False)
+        self.assertEqual(guard.state, "fallback")
 
 
 class ColorPropertiesTests(unittest.TestCase):
@@ -288,20 +344,25 @@ class PlaybackBridgeTests(unittest.TestCase):
 
     def test_published_rates_and_fallback_counters_exclude_repeated_frames(self):
         self.bridge.publish(self.guard)
-        for n in (1, 3, 5):
-            self.guard.request(n, 1 / 48)
+        for n in (0, 1):
+            self.assertEqual(self.guard.issue(n, 1 / 48), "race")
+            self.guard.completed(n)
+            self.guard.delivered(n, True)
+        for n in (3, 5):
+            self.assertEqual(self.guard.issue(n, 1 / 48), "race")
             self.clock.now += 0.4
-            self.guard.complete(n)
-        self.assertTrue(self.guard.recovering)
-        self.assertFalse(self.guard.request(7, 1 / 48))
-        self.guard.complete(7)
+            self.guard.delivered(n, False)
+        self.assertEqual(self.guard.state, "fallback")
+        self.assertIsNone(self.guard.issue(7, 1 / 48))
+        self.guard.delivered(7, False)
         self.bridge.publish(self.guard)
         status = json.loads(Path(self.bridge.status_path).read_text(encoding="utf-8"))
         self.assertEqual(status["mode"], "fallback")
-        self.assertEqual(status["generatedFrames"], 3)
-        self.assertEqual(status["fallbackFrames"], 1)
-        self.assertAlmostEqual(status["generatedFps"], 3 / 1.2)
-        self.assertEqual(status["sourceFps"], 0)
+        self.assertEqual(status["originalFrames"], 1)
+        self.assertEqual(status["generatedFrames"], 1)
+        self.assertEqual(status["fallbackFrames"], 3)
+        self.assertAlmostEqual(status["generatedFps"], 1 / 0.8)
+        self.assertAlmostEqual(status["sourceFps"], 1 / 0.8)
         self.assertFalse(Path(self.bridge.status_path + ".tmp").exists())
 
 
@@ -330,55 +391,74 @@ class VapourSynthGuardTests(unittest.TestCase):
             self.assertEqual(bytes(output.get_frame(n)[0]), bytes(source.get_frame(n // 2)[0]))
         self.assertEqual(calls, [])
 
-    def test_lazy_fallback_preserves_pixels_properties_and_variable_durations(self):
+    def clips(self, multiplier, inference_delay):
         core = vs.core
+        source = core.std.BlankClip(width=16, height=16, format=vs.YUV420P8, length=60)
+
+        def source_properties(n, f):
+            frame = f.copy()
+            frame.props["_DurationNum"] = 1 if n % 2 == 0 else 2
+            frame.props["_DurationDen"] = 24
+            frame.props["_Matrix"] = 9
+            frame.props["_ColorRange"] = 1
+            frame.props["SourceFrame"] = n
+            return frame
+
+        source = core.std.ModifyFrame(source, clips=source, selector=source_properties)
+        generated = source.std.BlankClip(color=[235, 128, 128], keep=True)
+        generated = core.std.CopyFrameProps(generated, source)
+        calls = []
+
+        def inference(n, f):
+            calls.append(n)
+            time.sleep(inference_delay)
+            return f
+
+        generated = core.std.ModifyFrame(generated, clips=generated, selector=inference)
+        return source, core.std.Interleave([source] + [generated] * (multiplier - 1)), calls
+
+    def check_frame(self, frame, source, n, multiplier):
+        expected = source.get_frame(n // multiplier)
+        duration = frame.props["_DurationNum"] / frame.props["_DurationDen"]
+        self.assertAlmostEqual(duration, expected.props["_DurationNum"] / 24 / multiplier)
+        self.assertEqual(frame.props["SourceFrame"], n // multiplier)
+        self.assertEqual(frame.props["_Matrix"], 9)
+        self.assertEqual(frame.props["_ColorRange"], 1)
+        if frame[0][0, 0] == 235:
+            return True
+        self.assertEqual(bytes(frame[0]), bytes(expected[0]), "fallback must use source pixels")
+        return False
+
+    def test_fast_inference_is_shown(self):
         for multiplier in (2, 3):
-            clock = Clock()
-            functions = load_guard(clock, core, vs)
-            source = core.std.BlankClip(width=16, height=16, format=vs.YUV420P8, length=60)
+            source, interpolated, _ = self.clips(multiplier, 0.0)
+            output = load_guard(time.monotonic, vs.core, vs)["guard_playback"](source, interpolated, multiplier, 2)
+            shown = [self.check_frame(output.get_frame(n), source, n, multiplier) for n in range(36)]
+            warm = 2 * multiplier  # Frames issued before the first inference completes show the source.
+            self.assertEqual(shown[warm:], [n % multiplier != 0 for n in range(warm, 36)])
 
-            def source_properties(n, f):
-                frame = f.copy()
-                frame.props["_DurationNum"] = 1 if n % 2 == 0 else 2
-                frame.props["_DurationDen"] = 24
-                frame.props["_Matrix"] = 9
-                frame.props["_ColorRange"] = 1
-                frame.props["SourceFrame"] = n
-                return frame
+    def test_late_inference_is_replaced_by_source_frames_without_stalling(self):
+        for multiplier in (2, 3):
+            source, interpolated, calls = self.clips(multiplier, 0.3)
+            output = load_guard(time.monotonic, vs.core, vs)["guard_playback"](source, interpolated, multiplier, 2)
+            started = time.monotonic()
+            shown = [self.check_frame(output.get_frame(n), source, n, multiplier) for n in range(48)]
+            elapsed = time.monotonic() - started
+            self.assertFalse(any(shown), "late inference must not be shown")
+            # A blocking pipeline would wait 0.3 s for every committed inference.
+            self.assertLess(elapsed, 0.3)
+            time.sleep(1.4)
+            # Work queued while TensorRT initializes is bounded by the queue
+            # depth (four by default) instead of growing with every frame.
+            self.assertEqual(calls, list(range(len(calls))))
+            self.assertLessEqual(len(calls), 4, "slow inference must not accumulate a backlog")
 
-            source = core.std.ModifyFrame(source, clips=source, selector=source_properties)
-            generated = source.std.BlankClip(color=[235, 128, 128], keep=True)
-            generated = core.std.CopyFrameProps(generated, source)
-            calls = []
-
-            def slow_inference(n, f):
-                calls.append(n)
-                clock.now += 0.4
-                return f
-
-            generated = core.std.ModifyFrame(generated, clips=generated, selector=slow_inference)
-            interpolated = core.std.Interleave([source] + [generated] * (multiplier - 1))
-            output = functions["guard_playback"](source, interpolated, multiplier, 2)
-            total_duration = 0.0
-            saw_fallback = False
-            for n in range(48):
-                frame = output.get_frame(n)
-                expected = source.get_frame(n // multiplier)
-                duration = frame.props["_DurationNum"] / frame.props["_DurationDen"]
-                self.assertAlmostEqual(duration, expected.props["_DurationNum"] / 24 / multiplier)
-                total_duration += duration
-                self.assertEqual(frame.props["SourceFrame"], n // multiplier)
-                self.assertEqual(frame.props["_Matrix"], 9)
-                self.assertEqual(frame.props["_ColorRange"], 1)
-                if n % multiplier and not saw_fallback and frame[0][0, 0] == 235:
-                    continue
-                if n % multiplier:
-                    saw_fallback = True
-                if saw_fallback or n % multiplier == 0:
-                    self.assertEqual(bytes(frame[0]), bytes(expected[0]), "fallback must use source pixels")
-            self.assertTrue(saw_fallback)
-            self.assertEqual(calls, [0, 1, 2], "fallback must stop evaluating the slow inference branch")
-            self.assertGreater(total_duration, 0.0)
+    def test_engine_preparation_waits_for_inference(self):
+        source, interpolated, _ = self.clips(2, 0.05)
+        output = load_guard(time.monotonic, vs.core, vs)["guard_playback"](
+            source, interpolated, 2, 2, queue_frames=4, realtime=False)
+        shown = [self.check_frame(output.get_frame(n), source, n, 2) for n in range(6)]
+        self.assertEqual(shown, [False, True] * 3)
 
 
 if __name__ == "__main__":

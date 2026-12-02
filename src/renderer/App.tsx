@@ -33,6 +33,7 @@ import {
   subscribeUpdater,
 } from './services/updater';
 import { Announcement, fetchActiveAnnouncement } from './services/announcements';
+import { refreshSeriesAiredEpisodeCounts } from './services/aired-episode-counts';
 import './styles/app.css';
 
 type ActiveEpisodeInfo = { season: number; episode: number; title: string };
@@ -714,6 +715,28 @@ const App: React.FC = () => {
       console.error('[Announcements] Failed to open external link.');
     });
   };
+
+  useEffect(() => {
+    // Keep aired episode counts filled for the "fully watched" greyout of TV shows.
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = (delayMs: number) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void refreshSeriesAiredEpisodeCounts();
+      }, delayMs);
+    };
+    schedule(5000);
+    const unsubscribe = useStore.subscribe((state, prev) => {
+      if (state.watchedEpisodes !== prev.watchedEpisodes || state.watched !== prev.watched) {
+        schedule(2000);
+      }
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
     let isDisposed = false;

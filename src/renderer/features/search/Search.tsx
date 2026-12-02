@@ -16,7 +16,8 @@ import {
   TMDB_GENRES
 } from '../../services/tmdb';
 import { isTmdbSearchQueryReady } from '../../services/tmdb-request-policy';
-import { pushUnwatchedToTrakt, pushWatchedToTrakt, pushWatchlistToTrakt } from '../../services/trakt-sync';
+import { pushWatchlistToTrakt } from '../../services/trakt-sync';
+import { markMetaUnwatched, markMetaWatched } from '../../services/series-watched';
 import {
   getTraktListPreviewPosters,
   searchTraktListsResult,
@@ -30,6 +31,7 @@ import {
   type DiscoveryContentMode,
 } from '../../services/discovery-content';
 import { usePageScroll } from '../../hooks/usePageScroll';
+import { useFullyWatched } from '../../hooks/useFullyWatched';
 import './Search.css';
 
 const YEARS = Array.from({ length: 30 }, (_, i) => new Date().getFullYear() - i);
@@ -69,7 +71,7 @@ function formatReleaseDate(dateStr?: string): string {
 }
 
 const Discover: React.FC = () => {
-  const { setSelectedMeta, watchlist, addToWatchlist, removeFromWatchlist, watched, addToWatched, removeFromWatched, continueWatching, discoverScrollPosition, setDiscoverScrollPosition, discoverItems, setDiscoverItems, setDiscoverPage, discoverCacheKey, setDiscoverCacheKey, discoverFilter, setDiscoverFilter, discoverMode, setDiscoverMode, discoverGenre, setDiscoverGenre, discoverYear, setDiscoverYear, discoverLanguage, setDiscoverLanguage, discoverMinRating, discoverMaxRating, setDiscoverRatingRange, discoverSearchQuery, setDiscoverSearchQuery, discoverListState, updateDiscoverListState, resetDiscoverListState, view, discoverPage, traktConnected } = useStore();
+  const { setSelectedMeta, watchlist, addToWatchlist, removeFromWatchlist, continueWatching, discoverScrollPosition, setDiscoverScrollPosition, discoverItems, setDiscoverItems, setDiscoverPage, discoverCacheKey, setDiscoverCacheKey, discoverFilter, setDiscoverFilter, discoverMode, setDiscoverMode, discoverGenre, setDiscoverGenre, discoverYear, setDiscoverYear, discoverLanguage, setDiscoverLanguage, discoverMinRating, discoverMaxRating, setDiscoverRatingRange, discoverSearchQuery, setDiscoverSearchQuery, discoverListState, updateDiscoverListState, resetDiscoverListState, view, discoverPage, traktConnected } = useStore();
   const [discoveryContentMode, setDiscoveryContentMode] = useState(getDiscoveryContentMode);
   const [items, setItems] = useState<MetaPreview[]>([]);
   const [loading, setLoading] = useState(true);
@@ -186,7 +188,7 @@ const Discover: React.FC = () => {
   }, [genreOptions, selectedGenre]);
 
   const watchlistIds = useMemo(() => new Set(watchlist.map((item) => item.id)), [watchlist]);
-  const watchedIds = useMemo(() => new Set(watched.map((item) => item.id)), [watched]);
+  const isFullyWatched = useFullyWatched();
   const filteredActorCredits = useMemo(
     () => actorCreditFilter === 'all'
       ? actorCredits
@@ -222,7 +224,7 @@ const Discover: React.FC = () => {
       if (listYear !== null && Number(item.year) !== listYear) return false;
       if (listLanguage !== null && item.originalLanguage !== listLanguage) return false;
       if ((listMinRating > 0 || listMaxRating < 10) && !isTmdbRatingInRange(item, listMinRating, listMaxRating)) return false;
-      const isWatched = watchedIds.has(item.id);
+      const isWatched = isFullyWatched(item);
       if (listWatchFilter === 'watched' && !isWatched) return false;
       if (listWatchFilter === 'unwatched' && isWatched) return false;
       return true;
@@ -234,7 +236,7 @@ const Discover: React.FC = () => {
       if (listSort === 'title') return a.name.localeCompare(b.name);
       return (Date.parse(b.releaseDate || '') || 0) - (Date.parse(a.releaseDate || '') || 0);
     });
-  }, [discoveryContentMode, listGenre, listItemFilter, listItems, listLanguage, listMaxRating, listMinRating, listSort, listWatchFilter, listYear, watchedIds]);
+  }, [discoveryContentMode, listGenre, listItemFilter, listItems, listLanguage, listMaxRating, listMinRating, listSort, listWatchFilter, listYear, isFullyWatched]);
   const listMovieCount = useMemo(
     () => listItems.filter((item) => item.type === 'movie').length,
     [listItems]
@@ -1465,7 +1467,7 @@ const Discover: React.FC = () => {
                         {filteredListItems.map((item) => {
                           const isTraktOnly = item.id.startsWith('trakt:');
                           const isInWatchlist = watchlistIds.has(item.id);
-                          const isWatched = watchedIds.has(item.id);
+                          const isWatched = isFullyWatched(item);
                           const continueProgress = getContinueWatchingProgress(continueWatching, item.id);
                           return (
                             <article key={item.id} className="catalog-item">
@@ -1520,12 +1522,9 @@ const Discover: React.FC = () => {
                                     aria-pressed={isWatched}
                                     onClick={async () => {
                                       if (isWatched) {
-                                        removeFromWatched(item.id);
-                                        if (useStore.getState().traktConnected) await pushUnwatchedToTrakt(item);
+                                        await markMetaUnwatched(item);
                                       } else {
-                                        const watchedMeta = { ...item, watchedAt: new Date().toISOString() };
-                                        addToWatched(watchedMeta);
-                                        if (useStore.getState().traktConnected) await pushWatchedToTrakt(watchedMeta);
+                                        await markMetaWatched({ ...item, watchedAt: new Date().toISOString() });
                                       }
                                     }}
                                   >
@@ -1742,7 +1741,7 @@ const Discover: React.FC = () => {
             {items.map((item) => (
               (() => {
                 const isInWatchlist = watchlistIds.has(item.id);
-                const isWatched = watchedIds.has(item.id);
+                const isWatched = isFullyWatched(item);
                 const continueProgress = getContinueWatchingProgress(continueWatching, item.id);
 
                 return (
@@ -1802,16 +1801,9 @@ const Discover: React.FC = () => {
                         aria-pressed={isWatched}
                         onClick={async () => {
                           if (isWatched) {
-                            removeFromWatched(item.id);
-                            if (useStore.getState().traktConnected) {
-                              await pushUnwatchedToTrakt(item);
-                            }
+                            await markMetaUnwatched(item);
                           } else {
-                            const watchedMeta = { ...item, watchedAt: new Date().toISOString() };
-                            addToWatched(watchedMeta);
-                            if (useStore.getState().traktConnected) {
-                              await pushWatchedToTrakt(watchedMeta);
-                            }
+                            await markMetaWatched({ ...item, watchedAt: new Date().toISOString() });
                           }
                         }}
                       >

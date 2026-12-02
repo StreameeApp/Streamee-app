@@ -2665,6 +2665,10 @@ pub fn start_player_watcher(app_handle: AppHandle) {
             let mut last_audio_track_id: Option<i64> = None;
             let mut audio_track_initialized = false;
             let mut main_window_always_on_top: Option<bool> = None;
+            let mut fullscreen_guard = crate::fullscreen_guard::FullscreenGuard::new();
+            let main_hwnd = crate::get_main_window_hwnd(&app_handle).ok();
+            let mut mpv_fullscreen = false;
+            let mut mpv_ontop = false;
             let mut last_hdr_toggle_request = 0i64;
             let mut last_svp_restart_request = 0i64;
             let mut last_smart_next_request = 0i64;
@@ -2713,6 +2717,12 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                         crate::get_mpv_monitor_hdr_state(mpv_pid),
                         |state| set_hdr_state_property(pipe, state),
                     );
+                }
+
+                // Keep the taskbar below fullscreen MPV. Runs every pass so a
+                // switch to another app drops MPV's topmost state quickly.
+                if mpv_pid != 0 {
+                    fullscreen_guard.sync(mpv_pid, main_hwnd, mpv_fullscreen, mpv_ontop);
                 }
 
                 // Poll pause state every 500ms
@@ -2799,9 +2809,16 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                         }
                     }
 
+                    if let Some(fullscreen) =
+                        get_property_value(pipe, "fullscreen").and_then(|value| value.as_bool())
+                    {
+                        mpv_fullscreen = fullscreen;
+                    }
+
                     if let Some(always_on_top) =
                         get_property_value(pipe, "ontop").and_then(|value| value.as_bool())
                     {
+                        mpv_ontop = always_on_top;
                         if main_window_always_on_top != Some(always_on_top) {
                             set_main_window_always_on_top(&app_handle, always_on_top);
                             main_window_always_on_top = Some(always_on_top);

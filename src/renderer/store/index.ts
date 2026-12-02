@@ -339,6 +339,8 @@ interface AppState {
   subtitleAssist: SubtitleAssistState;
   whisperProcessedSeconds: number | null;
   watchedEpisodes: Record<string, string | boolean>;
+  /** Aired (non-special) episode count per series, keyed by the same id used in watchedEpisodes keys. */
+  seriesAiredEpisodeCounts: Record<string, number>;
   pendingTraktHistory: PendingTraktHistoryAction[];
   pendingTraktWatchlist: PendingTraktWatchlistAction[];
 
@@ -427,6 +429,7 @@ interface AppState {
   markSeasonWatched: (tmdbId: string, seasonNumber: number, episodes: number[], watchedAt?: string) => void;
   markSeasonUnwatched: (tmdbId: string, seasonNumber: number, episodes: number[]) => void;
   isEpisodeWatched: (tmdbId: string, season: number, episode: number) => boolean;
+  setSeriesAiredEpisodeCounts: (counts: Record<string, number>) => void;
   queuePendingTraktHistory: (action: Omit<PendingTraktHistoryAction, 'queuedAt'> & { queuedAt?: string }) => void;
   removePendingTraktHistory: (action: PendingTraktHistoryAction) => void;
   clearPendingTraktHistory: () => void;
@@ -549,6 +552,7 @@ export const useStore = create<AppState>()(
       },
       whisperProcessedSeconds: null,
       watchedEpisodes: {},
+      seriesAiredEpisodeCounts: {},
       pendingTraktHistory: [],
       pendingTraktWatchlist: [],
       playlistActive: false,
@@ -801,6 +805,19 @@ export const useStore = create<AppState>()(
 
       isEpisodeWatched: (tmdbId: string, season: number, episode: number) => !!get().watchedEpisodes[`${tmdbId}:${season}:${episode}`],
 
+      setSeriesAiredEpisodeCounts: (counts) => set((state) => {
+        let changed = false;
+        const next = { ...state.seriesAiredEpisodeCounts };
+        for (const [watchId, count] of Object.entries(counts)) {
+          if (!watchId || !Number.isFinite(count) || count < 0) continue;
+          if (next[watchId] !== count) {
+            next[watchId] = count;
+            changed = true;
+          }
+        }
+        return changed ? { seriesAiredEpisodeCounts: next } : state;
+      }),
+
       queuePendingTraktHistory: (action: Omit<PendingTraktHistoryAction, 'queuedAt'> & { queuedAt?: string }) => set((state) => {
         const queuedAt = action.queuedAt ?? new Date().toISOString();
         const nextAction: PendingTraktHistoryAction = { ...action, queuedAt };
@@ -922,6 +939,7 @@ export const useStore = create<AppState>()(
         catalogSourceInstallationId: state.catalogSourceInstallationId,
         adultCatalogsEnabled: state.adultCatalogsEnabled,
         watchedEpisodes: state.watchedEpisodes,
+        seriesAiredEpisodeCounts: state.seriesAiredEpisodeCounts,
         pendingTraktHistory: state.pendingTraktHistory,
         pendingTraktWatchlist: state.pendingTraktWatchlist,
         audioNormalizerEnabled: state.audioNormalizerEnabled,
