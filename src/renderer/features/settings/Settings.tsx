@@ -3363,10 +3363,10 @@ const Settings: React.FC = () => {
                 <option value="4">4</option>
                 <option value="6">6</option>
                 <option value="8">8</option>
-                <option value="12">12 (maximum throughput)</option>
+                <option value="12">12 (most time per frame)</option>
               </select>
               <span className="settings-hint">
-                Controls how many frames VapourSynth can process at once. Lower values may reduce VRAM and GPU activity but can cause stutter; changes apply to the next playback.
+                Controls how many frames MPV requests ahead, which is the time each frame has to pass through RIFE. Lower values use less memory, but frames that need more time show the source frame instead of a generated one. Auto uses 12 for RIFE 4.6 so 4K sources have enough time; changes apply to the next playback.
               </span>
             </div>
             {rifeRuntimeInfo?.ready && (

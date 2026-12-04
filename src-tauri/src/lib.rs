@@ -626,21 +626,20 @@ impl VideoUpscaler {
     }
 }
 
-fn rife_filter_concurrency(
-    model: &str,
-    processing_mode: &str,
-    gpu_streams: u32,
-    requested: Option<&str>,
-) -> u32 {
+fn rife_filter_concurrency(model: &str, processing_mode: &str, requested: Option<&str>) -> u32 {
     if let Some(explicit) = requested.and_then(|value| value.parse::<u32>().ok()) {
         if matches!(explicit, 1 | 2 | 4 | 6 | 8 | 12) {
             return explicit;
         }
     }
     if model == "4.6" && processing_mode == "auto" {
-        // Four queued frames per TensorRT stream keep the GPU fed without the
-        // latency, memory use, and discarded seek work of the old 12-frame queue.
-        4 * gpu_streams.clamp(1, 2)
+        // The queue is the time a frame has to pass through RIFE: the playback
+        // guard shows the source frame when RIFE needs more than the queue
+        // less two frame times. Measured on a 4K source at 48 fps, one frame
+        // takes 130 ms (median) to 180 ms (95%) from its request to its result.
+        // Eight frames allow 125 ms, which bypasses most frames; twelve allow
+        // 208 ms. The source size is not known at launch.
+        12
     } else {
         4
     }
@@ -656,16 +655,15 @@ mod rife_launch_tests {
     use super::rife_filter_concurrency;
 
     #[test]
-    fn bounds_rife_queue_to_four_frames_per_active_stream() {
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 1, None), 4);
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 2, Some("auto")), 8);
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 99, None), 8);
-        assert_eq!(rife_filter_concurrency("4.16-lite", "auto", 2, None), 4);
-        assert_eq!(rife_filter_concurrency("4.6", "native", 2, None), 4);
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 2, Some("1")), 1);
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 2, Some("6")), 6);
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 2, Some("12")), 12);
-        assert_eq!(rife_filter_concurrency("4.6", "auto", 2, Some("3")), 8);
+    fn automatic_rife_queue_gives_4k_frames_time_to_pass_the_filter() {
+        assert_eq!(rife_filter_concurrency("4.6", "auto", None), 12);
+        assert_eq!(rife_filter_concurrency("4.6", "auto", Some("auto")), 12);
+        assert_eq!(rife_filter_concurrency("4.16-lite", "auto", None), 4);
+        assert_eq!(rife_filter_concurrency("4.6", "native", None), 4);
+        assert_eq!(rife_filter_concurrency("4.6", "auto", Some("1")), 1);
+        assert_eq!(rife_filter_concurrency("4.6", "auto", Some("6")), 6);
+        assert_eq!(rife_filter_concurrency("4.6", "auto", Some("8")), 8);
+        assert_eq!(rife_filter_concurrency("4.6", "auto", Some("3")), 12);
     }
 }
 
@@ -7082,7 +7080,6 @@ async fn launch_mpv_process(
     let rife_filter_concurrency = rife_filter_concurrency(
         rife_model,
         rife_processing_mode,
-        rife_gpu_streams,
         rife_concurrent_frames.as_deref(),
     );
     info!("Selected video upscaler: {}", upscaler.label());
