@@ -114,8 +114,8 @@ const AddonSettings: React.FC = () => {
       <div className="addon-install-panel">
         <div className="addon-install-heading">
           <div>
-            <h3>Install from manifest</h3>
-            <span>Paste the configured manifest URL supplied by an add-on you trust.</span>
+            <h3>Install an add-on</h3>
+            <span>Set up the add-on on its own website, then paste the manifest URL it gives you.</span>
           </div>
         </div>
 
@@ -151,7 +151,7 @@ const AddonSettings: React.FC = () => {
           <div>
             <strong>Privacy and third-party notice</strong>
             <span>
-              Configured URLs stay in Windows Credential Manager and are never written to frontend storage or logs. Streamee supports Stremio-compatible add-ons but is not affiliated with or endorsed by Stremio or any installed add-on provider. Only install services you trust and use authorized sources.
+              Manifest URLs are stored in Windows Credential Manager, never in app storage or logs. Streamee supports Stremio-compatible add-ons but is not affiliated with or endorsed by Stremio or any add-on provider. Install only services you trust, and use only sources you are authorized to access.
             </span>
           </div>
         </div>
@@ -160,13 +160,13 @@ const AddonSettings: React.FC = () => {
       <div className="addon-install-panel addon-catalog-source-panel">
         <div className="addon-install-heading">
           <div>
-            <h3>Catalog source</h3>
-            <span>Choose what appears on the Board. TMDB stays configured and is restored when you switch back.</span>
+            <h3>Board catalog</h3>
+            <span>Choose where Board titles come from. Your TMDB settings are kept if you switch to an add-on.</span>
           </div>
         </div>
 
         <div className="addon-catalog-source-controls">
-          <label htmlFor="addon-catalog-source">Active browsing source</label>
+          <label htmlFor="addon-catalog-source">Catalog source</label>
           <select
             id="addon-catalog-source"
             className="settings-select"
@@ -186,15 +186,15 @@ const AddonSettings: React.FC = () => {
           </select>
           {catalogAddons.length === 0 && (
             <span className="addon-catalog-source-help">
-              Install or refresh an add-on that declares catalog and metadata resources to use it here.
+              To use an add-on here, install or test one that provides catalogs and metadata.
             </span>
           )}
         </div>
 
         <div className="addon-enable-control addon-adult-catalog-control">
           <div>
-            <strong>Adult catalog sources</strong>
-            <span>Allow installed add-ons marked as adult to appear in the browsing-source selector.</span>
+            <strong>Show adult catalogs</strong>
+            <span>Lets add-ons marked as adult appear in the catalog source list.</span>
           </div>
           <button
             className={`toggle-btn ${adultCatalogsEnabled ? 'active' : ''}`}
@@ -220,13 +220,13 @@ const AddonSettings: React.FC = () => {
       <div className="addon-library-heading">
         <div>
           <h3>Installed add-ons <span className="addon-count">{addons.length}</span></h3>
-          <span>Drag to set the automatic fallback order, or use the arrow keys while a card is focused.</span>
+          <span>Streamee tries add-ons from top to bottom. Drag a card to reorder, or select it and press the arrow keys.</span>
         </div>
       </div>
 
       {addons.length === 0 && (
         <div className="addon-empty-state">
-          No add-ons installed. Configure an add-on on its own website, then paste its manifest URL above.
+          No add-ons yet. Set one up on its own website, then paste its manifest URL above.
         </div>
       )}
 
@@ -277,7 +277,7 @@ const AddonSettings: React.FC = () => {
                   <div className="addon-title-row">
                     <strong>{addon.manifest.name}</strong>
                     <span className={`addon-status${addon.enabled ? ' is-active' : ''}`}>
-                      {addon.enabled ? 'Active' : 'Paused'}
+                      {addon.enabled ? 'Enabled' : 'Disabled'}
                     </span>
                   </div>
                   <span>Stremio-compatible source add-on</span>
@@ -292,7 +292,6 @@ const AddonSettings: React.FC = () => {
               </div>
               <div className="addon-actions">
                 <div className="addon-enable-control">
-                  <span>{addon.enabled ? 'Enabled' : 'Disabled'}</span>
                   <button
                     className={`toggle-btn ${addon.enabled ? 'active' : ''}`}
                     type="button"
@@ -307,7 +306,7 @@ const AddonSettings: React.FC = () => {
                   disabled={testState?.status === 'testing'}
                   onClick={() => void test(addon)}
                 >
-                  <FiRefreshCw /> {testState?.status === 'testing' ? 'Testing…' : 'Test'}
+                  <FiRefreshCw /> {testState?.status === 'testing' ? 'Testing…' : 'Test connection'}
                 </button>
                 <button
                   className="addon-icon-btn is-danger"

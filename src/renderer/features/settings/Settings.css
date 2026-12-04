@@ -423,14 +423,14 @@
   transform: rotate(180deg);
 }
 
-.rife-advanced-settings summary > span {
+.settings-advanced summary > span {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 2px;
 }
 
-.rife-advanced-settings summary small {
+.settings-advanced summary small {
   overflow: hidden;
   color: var(--text-muted);
   font-size: 10.5px;
@@ -440,7 +440,7 @@
   white-space: nowrap;
 }
 
-.rife-advanced-settings[open] summary small {
+.settings-advanced[open] summary small {
   color: var(--text-tertiary);
 }
 
@@ -570,14 +570,6 @@
 
 .settings-api-block > .settings-field {
   grid-column: 2;
-}
-
-.settings-api-block > .settings-field .settings-hint {
-  display: none;
-}
-
-.settings-api-block > .settings-field:focus-within .settings-hint {
-  display: block;
 }
 
 .settings-api-separator {
@@ -1464,7 +1456,16 @@
 }
 
 .settings-toggle .settings-hint {
-  display: none;
+  display: block;
+  max-width: 54ch;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.settings-hint.is-warning {
+  color: var(--amber);
 }
 
 .source-provider-priority-rank {
@@ -1926,10 +1927,7 @@
   align-self: center;
 }
 
-.settings-api-block > .settings-field > label {
-  display: none;
-}
-
+.settings-api-block > .settings-field,
 .settings-api-controls {
   grid-column: 2;
   justify-self: end;
@@ -1937,14 +1935,16 @@
   min-width: 0;
 }
 
-.settings-api-controls .settings-field,
-.settings-api-controls input {
-  width: 100%;
+.settings-api-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
 
+.settings-api-controls .settings-field,
+.settings-api-controls input,
 .settings-api-block > .settings-field input {
-  width: min(100%, 410px);
-  align-self: flex-end;
+  width: 100%;
 }
 
 .settings-trakt-field .trakt-connect {
@@ -1959,8 +1959,6 @@
   display: grid;
   grid-template-columns: 1fr;
   gap: 10px;
-  width: min(100%, 410px);
-  margin-left: auto;
 }
 
 .settings-trakt-field .trakt-connected-actions {
@@ -2095,18 +2093,9 @@
   background: rgba(0, 0, 0, 0.11);
 }
 
-.settings-advanced-grid.settings-always-visible {
-  margin: 0;
-  padding: 0;
-  background: transparent;
-  border-top: 0;
-}
-
-.settings-always-visible-danger {
-  border-top: 1px solid rgba(251, 113, 133, 0.13);
-}
-
-.settings-advanced-grid > :last-child {
+.settings-advanced-grid > :last-child,
+.settings-form > :last-child,
+.settings-data-actions:last-child > :last-child {
   border-bottom: 0;
 }
 
@@ -2342,23 +2331,6 @@
   border-radius: 0;
 }
 
-.settings-trakt-connect .trakt-header {
-  margin-bottom: 10px;
-}
-
-.settings-trakt-connect .trakt-header h3 {
-  margin-bottom: 4px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.settings-trakt-connect .trakt-description {
-  color: var(--text-muted);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
 .settings-trakt-connect .trakt-btn {
   min-height: 38px;
   padding: 8px 14px;
@@ -2409,11 +2381,6 @@
 
 .settings-data-actions > .settings-advanced {
   margin: 0 -20px -3px;
-}
-
-#about > h2 {
-  padding-bottom: 17px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 #about .settings-about {
@@ -2585,24 +2552,6 @@
   height: 12px;
 }
 
-#audio-normalizer > .settings-form > .settings-toggle:first-child {
-  position: absolute;
-  top: 17px;
-  right: 20px;
-  display: block;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-}
-
-#audio-normalizer > .settings-form > .settings-toggle:first-child .settings-toggle-info {
-  display: none;
-}
-
-#audio-normalizer > .settings-form > .settings-toggle:first-child .toggle-btn {
-  display: block;
-}
-
 @media (max-width: 1500px) {
   .settings {
     grid-template-columns: 180px minmax(0, 1fr);
@@ -2767,13 +2716,10 @@
     grid-row: auto;
   }
 
+  .settings-api-block > .settings-field,
   .settings-api-controls {
     width: 100%;
-  }
-
-  .settings-trakt-field .trakt-connect.connected {
-    width: 100%;
-    margin-left: 0;
+    justify-self: stretch;
   }
 }
 
@@ -2896,4 +2842,75 @@
   .settings-btn {
     width: 100%;
   }
+}
+
+/* Collapsible release index status inside Content Discovery. */
+.xrel-status-details > .xrel-status-card {
+  margin: 4px 20px 18px;
+}
+
+.settings-form > .settings-advanced:not(:last-child) {
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Small label next to a section title, for example "Experimental". */
+.settings-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
+  padding: 2px 8px;
+  background: var(--amber-muted);
+  border-radius: var(--radius-full);
+  color: var(--amber);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+/* GPU clock panel inside OptiFlow. */
+.optiflow-clock-settings .settings-advanced-grid > .settings-hint {
+  margin: 0;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.optiflow-clock-settings .settings-advanced-grid > .settings-test-error {
+  margin: 12px 0 0;
+}
+
+.optiflow-clock-settings .settings-advanced-grid > .settings-actions {
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-section > .settings-form > .settings-test-error {
+  margin: 0 0 12px;
+}
+
+/* OptiFlow engine status row: same type scale as the runtime installer rows. */
+.settings-runtime-card > .settings-runtime-copy {
+  gap: 4px;
+}
+
+.settings-runtime-card > .settings-runtime-copy strong {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.settings-runtime-card > .settings-runtime-copy span {
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.settings-runtime-card > .settings-runtime-copy small {
+  max-width: 76ch;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }

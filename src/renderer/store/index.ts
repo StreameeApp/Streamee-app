@@ -36,6 +36,8 @@ export interface MetaPreview {
   listedAt?: string;
   rating?: number;
   ratingSource?: 'tmdb' | 'imdb' | 'trakt';
+  imdbRating?: number;
+  imdbVotes?: number;
   genreIds?: number[];
   originalLanguage?: string;
   metadataSource?: 'tmdb' | 'addon';
@@ -324,6 +326,8 @@ interface AppState {
   discoverLanguage: string | null;
   discoverMinRating: number;
   discoverMaxRating: number;
+  discoverMinImdbRating: number;
+  discoverMaxImdbRating: number;
   discoverSearchQuery: string;
   discoverListState: DiscoverListState;
   watchlistScrollPosition: number;
@@ -384,6 +388,7 @@ interface AppState {
   setDiscoverYear: (year: number | null) => void;
   setDiscoverLanguage: (language: string | null) => void;
   setDiscoverRatingRange: (min: number, max: number) => void;
+  setDiscoverImdbRatingRange: (min: number, max: number) => void;
   setDiscoverSearchQuery: (query: string) => void;
   updateDiscoverListState: (
     update: Partial<DiscoverListState> | ((state: DiscoverListState) => Partial<DiscoverListState>)
@@ -507,6 +512,8 @@ export const useStore = create<AppState>()(
       discoverLanguage: null,
       discoverMinRating: 0,
       discoverMaxRating: 10,
+      discoverMinImdbRating: 0,
+      discoverMaxImdbRating: 10,
       discoverSearchQuery: '',
       discoverListState: {
         cacheKey: '',
@@ -621,6 +628,7 @@ export const useStore = create<AppState>()(
       setDiscoverYear: (discoverYear) => set({ discoverYear }),
       setDiscoverLanguage: (discoverLanguage) => set({ discoverLanguage }),
       setDiscoverRatingRange: (min: number, max: number) => set({ discoverMinRating: min, discoverMaxRating: max }),
+      setDiscoverImdbRatingRange: (min: number, max: number) => set({ discoverMinImdbRating: min, discoverMaxImdbRating: max }),
       setDiscoverSearchQuery: (discoverSearchQuery) => set({ discoverSearchQuery }),
       updateDiscoverListState: (update) => set((state) => ({
         discoverListState: {

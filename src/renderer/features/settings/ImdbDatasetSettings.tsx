@@ -39,35 +39,37 @@ export default function ImdbDatasetSettings({ onOpenExternal }: Props) {
     finally { setSaving(false); }
   };
 
+  const formatDate = (value: string | number) => new Date(value).toLocaleString();
+
   return (
     <div className="settings-api-block imdb-dataset-settings">
       <div className="settings-api-copy">
-        <h3>IMDb ratings dataset</h3>
+        <h3>IMDb ratings</h3>
         <p>
-          Download IMDb scores and vote counts directly to this computer. Streamee checks for updates
-          once every 24 hours while running and keeps the saved copy available offline.
-          Local scores take priority over OMDb; Discover score filters continue to use TMDB.
+          Saves IMDb scores and vote counts on this PC, so ratings work offline without an API key.
+          Streamee checks for a new copy once a day while it runs. Local scores are used before OMDb.
+          The Discover IMDb Score filter needs this local copy. The TMDB Score filter does not.
         </p>
-        <span className="settings-hint">
-          For individual personal, noncommercial use under{' '}
+        <p>
+          For personal, non-commercial use under{' '}
           <button type="button" className="settings-inline-link" onClick={() => onOpenExternal('https://help.imdb.com/article/imdb/general-information/can-i-use-imdb-data-in-my-software/G5JTRESSHJBBHTGX')}>
             IMDb’s dataset terms
-          </button>. The initial download is about 9 MB, with additional disk space for the local index.
-        </span>
+          </button>. The first download is about 9 MB, plus space for the local index.
+        </p>
       </div>
 
-      <div className="settings-field">
+      <div className="settings-field imdb-dataset-controls">
         <div className="settings-toggle">
           <div className="settings-toggle-info">
-            <label>Download IMDb ratings automatically</label>
-            <span className="settings-toggle-desc">Applies immediately. Disabling keeps the downloaded copy on disk.</span>
+            <label>Download IMDb ratings</label>
+            <span className="settings-toggle-desc">Takes effect at once. Turning it off keeps the saved copy on disk.</span>
           </div>
           <button
             type="button"
             className={`toggle-btn ${dataset.enabled ? 'active' : ''}`}
             role="switch"
             aria-checked={dataset.enabled}
-            aria-label="Download IMDb ratings automatically"
+            aria-label="Download IMDb ratings"
             disabled={saving || !dataset.available}
             onClick={() => { void toggle(); }}
           >
@@ -75,49 +77,62 @@ export default function ImdbDatasetSettings({ onOpenExternal }: Props) {
           </button>
         </div>
 
-        <div className="settings-hint" role="status" aria-live="polite">
+        <div className="imdb-dataset-status" role="status" aria-live="polite">
           {!dataset.initialized ? 'Loading dataset settings…'
             : !dataset.available ? dataset.error || 'Available in the Streamee desktop app.'
             : !dataset.enabled ? dataset.refreshing ? 'Stopping the current IMDb update…'
-              : dataset.ready ? 'Off. The saved copy is retained and is not used.' : 'Off. Enable to download a personal copy.'
-            : dataset.refreshing ? dataset.ready ? 'Updating IMDb ratings… The saved scores remain available.' : 'Downloading IMDb ratings…'
-            : dataset.ready ? `${dataset.entryCount.toLocaleString()} title ratings saved locally.`
-            : 'Waiting for the initial download.'}
+              : dataset.ready ? 'Off. The saved copy is kept but not used.' : 'Off. Turn on to download a personal copy.'
+            : dataset.refreshing ? dataset.ready ? 'Updating IMDb ratings… Saved scores stay available.' : 'Downloading IMDb ratings…'
+            : dataset.ready ? `${dataset.entryCount.toLocaleString()} title ratings saved on this PC.`
+            : 'Waiting for the first download.'}
         </div>
-        {!dataset.available && dataset.initialized && dataset.error && (
-          <button type="button" className="settings-btn settings-btn-test"
-            onClick={() => { void initializeImdbDataset(true); }}>
-            <FiRefreshCw /> Retry connection
-          </button>
+
+        {(dataset.downloadedAt !== null || dataset.lastCheckedAt !== null || dataset.sourceModifiedAt) && (
+          <dl className="imdb-dataset-meta">
+            {dataset.downloadedAt !== null && (
+              <div><dt>Downloaded</dt><dd>{formatDate(dataset.downloadedAt)}</dd></div>
+            )}
+            {dataset.lastCheckedAt !== null && (
+              <div><dt>Last checked</dt><dd>{formatDate(dataset.lastCheckedAt)}</dd></div>
+            )}
+            {dataset.sourceModifiedAt && (
+              <div><dt>IMDb file updated</dt><dd>{formatDate(dataset.sourceModifiedAt)}</dd></div>
+            )}
+          </dl>
         )}
-        {dataset.downloadedAt !== null && (
-          <span className="settings-hint">Downloaded: {new Date(dataset.downloadedAt).toLocaleString()}</span>
-        )}
-        {dataset.lastCheckedAt !== null && (
-          <span className="settings-hint">Last checked: {new Date(dataset.lastCheckedAt).toLocaleString()}</span>
-        )}
-        {dataset.sourceModifiedAt && (
-          <span className="settings-hint">IMDb file updated: {new Date(dataset.sourceModifiedAt).toLocaleString()}</span>
-        )}
+
         {(error || dataset.available && dataset.error) && (
-          <span className="settings-hint" role="alert">{error || dataset.error}</span>
+          <span className="settings-test-error" role="alert">{error || dataset.error}</span>
         )}
-        <button
-          type="button"
-          className="settings-btn settings-btn-test"
-          disabled={!dataset.available || !dataset.enabled || dataset.refreshing || saving || checking}
-          onClick={() => { void refresh(); }}
-        >
-          {dataset.ready ? <FiRefreshCw /> : <FiDownload />}
-          {dataset.refreshing || checking ? 'Updating…' : dataset.ready ? 'Check for update' : 'Download now'}
-        </button>
+
+        <div className="imdb-dataset-actions">
+          {!dataset.available && dataset.initialized && dataset.error ? (
+            <button type="button" className="settings-btn settings-btn-test"
+              onClick={() => { void initializeImdbDataset(true); }}>
+              <FiRefreshCw /> Retry connection
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="settings-btn settings-btn-test"
+              disabled={!dataset.available || !dataset.enabled || dataset.refreshing || saving || checking}
+              onClick={() => { void refresh(); }}
+            >
+              {dataset.ready ? <FiRefreshCw /> : <FiDownload />}
+              {dataset.refreshing || checking ? 'Updating…' : dataset.ready ? 'Check for update' : 'Download now'}
+            </button>
+          )}
+          {(dataset.ready || dataset.refreshing) && (
+            <button type="button" className="settings-btn settings-btn-danger" disabled={!dataset.available || saving}
+              onClick={() => { void clear(); }}>
+              <FiTrash2 /> Delete saved ratings
+            </button>
+          )}
+        </div>
         {(dataset.ready || dataset.refreshing) && (
-          <button type="button" className="settings-btn settings-btn-danger" disabled={!dataset.available || saving}
-            onClick={() => { void clear(); }}>
-            <FiTrash2 /> Delete saved ratings
-          </button>
+          <span className="settings-hint">Deleting the saved ratings also turns downloads off.</span>
         )}
-        <span className="settings-hint">The local dataset needs no API key. Deleting it also turns automatic downloads off.</span>
+
         <span className="settings-hint">
           Information courtesy of{' '}
           <button type="button" className="settings-inline-link" onClick={() => onOpenExternal('https://www.imdb.com/')}>

@@ -33,6 +33,94 @@ export function selectSmartEpisodeInSeason(
   return candidates[0] ?? null;
 }
 
+/** One row of the MPV episode menu. */
+export type EpisodeMenuEntry = {
+  season?: number;
+  episode?: number;
+  title: string;
+  /** MPV playlist position, set when the episode is a file of the current playlist. */
+  playlist_index?: number;
+  /** The user watched this episode. */
+  watched?: boolean;
+  /** Saved progress (1-99 %) of an episode that the user started. */
+  progress?: number;
+  /** The episode has not aired yet; the menu shows it but you cannot select it. */
+  upcoming?: boolean;
+  /** Short text after the title, for example the air date of an upcoming episode. */
+  note?: string;
+};
+
+export type EpisodeWatchState = {
+  isWatched: (season: number, episode: number) => boolean;
+  /** Saved progress of one started episode, if there is one. */
+  inProgress?: { season: number; episode: number; progress: number } | null;
+};
+
+/** Adds the watched state and saved progress to the episode menu rows. */
+export function annotateEpisodeMenuEntries(
+  entries: EpisodeMenuEntry[],
+  watchState: EpisodeWatchState,
+): EpisodeMenuEntry[] {
+  const inProgress = watchState.inProgress;
+  return entries.map((entry) => {
+    if (entry.upcoming || typeof entry.season !== 'number' || typeof entry.episode !== 'number') {
+      return entry;
+    }
+    if (watchState.isWatched(entry.season, entry.episode)) {
+      return { ...entry, watched: true };
+    }
+    if (
+      inProgress
+      && inProgress.season === entry.season
+      && inProgress.episode === entry.episode
+    ) {
+      const progress = Math.round(inProgress.progress);
+      if (progress >= 1 && progress <= 99) return { ...entry, progress };
+    }
+    return entry;
+  });
+}
+
+export type EpisodeMenuQueueItem = {
+  title: string;
+  season?: number;
+  episode?: number;
+};
+
+const episodeKey = (season?: number, episode?: number): string | null =>
+  typeof season === 'number' && typeof episode === 'number' ? `${season}:${episode}` : null;
+
+/**
+ * Builds the rows of the MPV episode menu. A queue of more than one file (for
+ * example a season pack) is shown in queue order, with each row linked to its
+ * playlist position. Otherwise the show's episodes are shown in season order.
+ */
+export function buildEpisodeMenuEntries(
+  queue: EpisodeMenuQueueItem[],
+  showEpisodes: EpisodeMenuEntry[],
+): EpisodeMenuEntry[] {
+  if (queue.length > 1) {
+    const titles = new Map<string, string>();
+    for (const entry of showEpisodes) {
+      const key = episodeKey(entry.season, entry.episode);
+      if (key && entry.title) titles.set(key, entry.title);
+    }
+    return queue.map((item, index) => {
+      const key = episodeKey(item.season, item.episode);
+      return {
+        season: item.season,
+        episode: item.episode,
+        title: (key && titles.get(key)) || item.title,
+        playlist_index: index,
+      };
+    });
+  }
+
+  return [...showEpisodes].sort((a, b) =>
+    (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0)
+  );
+}
+
 export function shouldReuseSmartNextPreparation(
   existingKey: string,
   requestedKey: string,

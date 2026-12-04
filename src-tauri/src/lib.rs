@@ -32,9 +32,10 @@ use mpv_ipc::{
     ack_smart_next_request, fetch_player_tracks, get_pending_smart_next_request, get_player_info,
     get_playlist_info, load_file_replace_with_title, load_subtitle_file, playlist_add,
     playlist_next, playlist_prev, seek_absolute_time, set_detected_segments,
-    set_media_title as set_mpv_media_title, set_player_track as set_mpv_player_track,
-    set_smart_next_available, show_player_message, show_segment_feedback_prompt,
-    start_player_observing, stop_player_observing, PlayerDetectedSegment,
+    set_media_title as set_mpv_media_title, set_player_episode_list,
+    set_player_track as set_mpv_player_track, set_smart_next_available, show_player_message,
+    show_segment_feedback_prompt, start_player_observing, stop_player_observing,
+    PlayerDetectedSegment,
 };
 use sha1::{Digest, Sha1};
 use tauri_plugin_store::StoreExt;
@@ -9134,6 +9135,7 @@ pub fn run() {
             playlist_next,
             playlist_prev,
             set_smart_next_available,
+            set_player_episode_list,
             get_pending_smart_next_request,
             ack_smart_next_request,
             show_player_message,

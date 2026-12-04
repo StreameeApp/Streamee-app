@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TorrentResult } from '../src/renderer/store/index.ts';
 import {
+  annotateEpisodeMenuEntries,
+  buildEpisodeMenuEntries,
   fingerprintRelease,
   orderSmartEpisodeSeasons,
   rankSmartNextCandidates,
@@ -157,4 +159,58 @@ test('completed request ledger stays bounded while preserving recent dedupe', ()
   assert.equal(completed.size, 32);
   assert.equal(completed.has('99:1'), false);
   assert.equal(completed.has('99:40'), true);
+});
+
+test('episode menu lists the show in season order outside a playlist', () => {
+  const entries = buildEpisodeMenuEntries([], [
+    { season: 2, episode: 1, title: 'Second season' },
+    { season: 1, episode: 2, title: 'Two' },
+    { season: 1, episode: 1, title: 'Pilot' },
+  ]);
+  assert.deepEqual(entries.map((entry) => `${entry.season}:${entry.episode}`), ['1:1', '1:2', '2:1']);
+  assert.ok(entries.every((entry) => entry.playlist_index === undefined));
+});
+
+test('episode menu links playlist files to their playlist positions and show titles', () => {
+  const entries = buildEpisodeMenuEntries(
+    [
+      { title: 'Show.S01E01.mkv', season: 1, episode: 1 },
+      { title: 'Show.S01E02.mkv', season: 1, episode: 2 },
+      { title: 'Extras.mkv' },
+    ],
+    [{ season: 1, episode: 1, title: 'Pilot' }],
+  );
+  assert.deepEqual(entries, [
+    { season: 1, episode: 1, title: 'Pilot', playlist_index: 0 },
+    { season: 1, episode: 2, title: 'Show.S01E02.mkv', playlist_index: 1 },
+    { season: undefined, episode: undefined, title: 'Extras.mkv', playlist_index: 2 },
+  ]);
+});
+
+test('episode menu marks watched episodes and the saved progress of a started episode', () => {
+  const entries = annotateEpisodeMenuEntries(
+    [
+      { season: 1, episode: 1, title: 'Pilot' },
+      { season: 1, episode: 2, title: 'Two' },
+      { season: 1, episode: 3, title: 'Three' },
+      { season: 1, episode: 4, title: 'Four', upcoming: true, note: 'Airs 12 Dec' },
+    ],
+    {
+      isWatched: (season, episode) => season === 1 && (episode === 1 || episode === 4),
+      inProgress: { season: 1, episode: 2, progress: 44.6 },
+    },
+  );
+  assert.equal(entries[0].watched, true);
+  assert.equal(entries[1].progress, 45);
+  assert.equal(entries[2].watched, undefined);
+  assert.equal(entries[2].progress, undefined);
+  assert.equal(entries[3].watched, undefined, 'an episode that has not aired is never marked as watched');
+});
+
+test('episode menu ignores saved progress outside 1-99 %', () => {
+  const [entry] = annotateEpisodeMenuEntries(
+    [{ season: 2, episode: 5, title: 'Five' }],
+    { isWatched: () => false, inProgress: { season: 2, episode: 5, progress: 0.2 } },
+  );
+  assert.equal(entry.progress, undefined);
 });

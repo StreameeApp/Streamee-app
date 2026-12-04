@@ -62,6 +62,23 @@ export function isTmdbRatingInRange(item: RatingItem, minimum: number, maximum: 
   return rating !== undefined && rating >= minimum && rating <= maximum;
 }
 
+export const RATING_RANGE_MIN = 0;
+export const RATING_RANGE_MAX = 10;
+
+export function isRatingRangeActive(minimum: number, maximum: number): boolean {
+  return minimum > RATING_RANGE_MIN || maximum < RATING_RANGE_MAX;
+}
+
+export function getImdbRating(item: RatingItem): number | undefined {
+  const rating = getDisplayRating({ ...item, tmdbRating: undefined });
+  return rating?.source === 'imdb' ? rating.rating : undefined;
+}
+
+export function isImdbRatingInRange(item: RatingItem, minimum: number, maximum: number): boolean {
+  const rating = getImdbRating(item);
+  return rating !== undefined && rating >= minimum && rating <= maximum;
+}
+
 export function pickMetadataRating(...items: Array<RatingItem | null | undefined>): DisplayRating | null {
   for (const item of items) {
     const rating = item ? getDisplayRating(item) : null;

@@ -10,6 +10,11 @@ local opt = require 'mp.options'
 local utils = require 'mp.utils'
 local streamee_hdr_state = 'off'
 local streamee_svp_enabled = false
+-- Episode list that Streamee publishes for the current show or playlist:
+-- { current = {season, episode}, episodes = {{season, episode, title, playlist_index}} }
+local streamee_episode_list = nil
+-- The file that played when the app sent the episode list.
+local streamee_episode_list_path = nil
 
 --
 -- Parameters
@@ -33,7 +38,7 @@ local user_opts = {
     iamaprogrammer = false,     -- use native mpv values and disable OSC
                                 -- internal track list management (and some
                                 -- functions that depend on it)
-    font = 'mpv-osd-symbols',	-- default osc font
+    font = 'Segoe UI',		-- default osc font (installed on all Windows versions)
     seekbarhandlesize = 1.0,	-- size ratio of the slider handle, range 0 ~ 1
     seekrange = true,		-- show seekrange overlay
     seekrangealpha = 64,      	-- transparency of seekranges
@@ -82,6 +87,13 @@ local icons = {
   minimize = '\239\133\172',
   fullscreen = '\239\133\173',  
   info = '',
+  episodes = '',
+  check = '',
+  circle = '',
+  circle_dot = '',
+  caret_down = '',
+  caret_right = '',
+  caret_left = '',
 }
 
 -- Localization
@@ -169,7 +181,7 @@ local osc_styles = {
     StatusButton = '{\\blur0\\bord0\\shad0\\1c&HFFFFFF&\\fs15\\b1\\fn' .. user_opts.font .. '}',
     StatusButtonBorder = '{\\blur0.4\\bord1\\shad0\\1c&H000000&\\3c&HFFFFFF&}',
     Tooltip = '{\\blur1\\bord0.5\\1c&HFFFFFF&\\3c&H000000&\\fs18\\fn' .. user_opts.font .. '}',
-    Title = '{\\blur1\\bord0.5\\1c&HFFFFFF&\\3c&H0\\fs38\\q2\\fn' .. user_opts.font .. '}',
+    Title = '{\\blur1\\bord0.5\\1c&HFFFFFF&\\3c&H0\\fs30\\b1\\q2\\fn' .. user_opts.font .. '}',
     WinCtrl = '{\\blur1\\bord0.5\\1c&HFFFFFF&\\3c&H0\\fs20\\fnmpv-osd-symbols}',
     elementDown = '{\\1c&H999999&}',
     elementHighlight = '{\\blur1\\bord1\\1c&H999999&}', 
@@ -177,6 +189,43 @@ local osc_styles = {
     TrackMenuTitle = '{\\blur0\\bord0\\shad0\\1c&HAAAAAA&\\fs14\\b1\\fn' .. user_opts.font .. '}',
     TrackMenuItem = '{\\blur0\\bord0\\shad0\\1c&HD8D8D8&\\fs17\\fn' .. user_opts.font .. '}',
     TrackMenuItemSelected = '{\\blur0\\bord0\\shad0\\1c&H356BFF&\\fs17\\b1\\fn' .. user_opts.font .. '}',
+    TrackMenuItemWatched = '{\\blur0\\bord0\\shad0\\1c&H8C8C8C&\\fs17\\fn' .. user_opts.font .. '}',
+    TrackMenuItemMuted = '{\\blur0\\bord0\\shad0\\1c&H787878&\\fs17\\fn' .. user_opts.font .. '}',
+    TrackMenuHeader = '{\\blur0\\bord0\\shad0\\1c&HC8C8C8&\\fs14\\b1\\fn' .. user_opts.font .. '}',
+    TrackMenuRowSelected = '{\\blur0\\bord0\\shad0\\1c&H356BFF&}',
+    TrackMenuRowHover = '{\\blur0\\bord0\\shad0\\1c&HFFFFFF&}',
+    TrackMenuDivider = '{\\blur0\\bord0\\shad0\\1c&H4A4A4A&}',
+    TrackMenuDetail = '{\\blur0\\bord0\\shad0\\1c&H8C8C8C&\\fs13\\b1\\fn' .. user_opts.font .. '}',
+    TrackMenuScrollThumb = '{\\blur0\\bord0\\shad0\\1c&H9A9A9A&}',
+    SeasonTab = '{\\blur0\\bord0\\shad0\\1c&HD0D0D0&\\fs15\\b1\\fn' .. user_opts.font .. '}',
+    SeasonTabActive = '{\\blur0\\bord0\\shad0\\1c&H356BFF&\\fs15\\b1\\fn' .. user_opts.font .. '}',
+    SeasonTabCurrent = '{\\blur0\\bord0\\shad0\\1c&HFFFFFF&\\fs15\\b1\\fn' .. user_opts.font .. '}',
+    SeasonTabWatched = '{\\blur0\\bord0\\shad0\\1c&H808080&\\fs15\\b1\\fn' .. user_opts.font .. '}',
+    SeasonTabArrow = '{\\blur0\\bord0\\shad0\\1c&HD0D0D0&\\fs18\\fnmaterial-design-iconic-font}',
+    MessageBg = '{\\blur0\\bord1\\shad0\\1c&H151515&\\3c&H555555&}',
+    MessageAccent = '{\\blur0\\bord0\\shad0\\1c&H356BFF&}',
+    MessageText = '{\\blur0\\bord0\\shad0\\1c&HF2F2F2&\\fs20\\fn' .. user_opts.font .. '}',
+    ControlActive = '{\\1c&H356BFF&\\3c&H356BFF&}',
+    ControlHover = '{\\1c&H356BFF&\\3c&H356BFF&}',
+    CardKicker = '{\\blur0\\bord0\\shad0\\1c&H356BFF&\\fs13\\b1\\fsp1\\fn' .. user_opts.font .. '}',
+    CardTitle = '{\\blur0\\bord0\\shad0\\1c&HF2F2F2&\\fs19\\b1\\fn' .. user_opts.font .. '}',
+    CardButton = '{\\blur0\\bord0\\shad0\\1c&HFFFFFF&\\fs15\\b1\\fn' .. user_opts.font .. '}',
+    CardButtonMuted = '{\\blur0\\bord0\\shad0\\1c&HBABABA&\\fs15\\b1\\fn' .. user_opts.font .. '}',
+    CardProgress = '{\\blur0\\bord0\\shad0\\1c&H356BFF&}',
+    PanelTrack = '{\\blur0\\bord0\\shad0\\1c&H4A4A4A&}',
+    PanelIcon = '{\\blur0\\bord0\\shad0\\1c&HF2F2F2&\\fs20\\fnmaterial-design-iconic-font}',
+    TrackTag = '{\\1c&H8C8C8C&\\fs12\\b1\\i0}',
+    TooltipBg = '{\\blur0\\bord1\\shad0\\1c&H151515&\\3c&H555555&}',
+    TooltipText = '{\\blur0\\bord0\\shad0\\1c&HF2F2F2&\\fs15\\fn' .. user_opts.font .. '}',
+    StatusButtonOn = '{\\blur0\\bord0\\shad0\\1c&H356BFF&}',
+    TitleShow = '{\\blur0.6\\bord0.5\\1c&HD8D8D8&\\3c&H0\\fs15\\b1\\fsp1\\q2\\fn' .. user_opts.font .. '}',
+    TitleFile = '{\\blur0.5\\bord0.4\\1c&HA8A8A8&\\3c&H0\\fs13\\q2\\fn' .. user_opts.font .. '}',
+    SeekbarIntro = '{\\blur0\\bord0\\1c&HE0B060&}',
+    SeekbarIntroDim = '{\\blur0\\bord0\\1c&H705830&}',
+    SeekbarRecap = '{\\blur0\\bord0\\1c&HE080B0&}',
+    SeekbarRecapDim = '{\\blur0\\bord0\\1c&H704058&}',
+    SeekbarOutro = '{\\blur0\\bord0\\1c&H40C0F0&}',
+    SeekbarOutroDim = '{\\blur0\\bord0\\1c&H206078&}',
     SegmentFeedbackBg = '{\\blur0.8\\bord1\\shad0\\1c&H151515&\\3c&H555555&}',
     SegmentFeedbackTitle = '{\\blur0\\bord0\\shad0\\1c&HF2F2F2&\\fs19\\b1\\fn' .. user_opts.font .. '}',
     SegmentFeedbackAction = '{\\blur0\\bord0\\shad0\\1c&HFFFFFF&\\fs16\\b1\\fn' .. user_opts.font .. '}',
@@ -193,7 +242,7 @@ local state = {
     mouse_down_counter = 0,                 -- used for softrepeat
     active_element = nil,                   -- nil = none, 0 = background, 1+ = see elements[]
     active_event_source = nil,              -- the 'button' that issued the current event
-    rightTC_trem = not user_opts.timetotal, -- if the right timecode should display total or remaining time
+    rightTC_trem = false,                   -- false: the end time; true: the time left
     mp_screen_sizeX, mp_screen_sizeY,       -- last screen-resolution, to detect resolution changes to issue reINITs
     initREQ = false,                        -- is a re-init request pending?
     last_mouseX, last_mouseY,               -- last mouse position, to detect significant mouse movement
@@ -226,6 +275,10 @@ local state = {
     detected_segments = {},                 -- renderer-resolved intro/recap/outro ranges
     track_menu_type = nil,
     track_menu_first = 1,
+    episode_menu_open_season = nil,         -- nil: the season that plays now
+    episode_tab_first = 1,                  -- first visible season tab
+    message_measured_text = nil,
+    message_measured_width = 0,
     segment_feedback_prompt = nil,
     segment_feedback_timer = nil,
 }
@@ -251,6 +304,8 @@ local track_menu_escape_binding = 'streamee-track-menu-close'
 local track_menu_max_visible = 12
 local track_menu_row_height = 28
 local track_menu_width = 360
+local episode_menu_width = 440
+local episode_menu_title_chars = 44
 
 local is_december = os.date("*t").month == 12
 
@@ -292,8 +347,6 @@ function build_keyboard_controls()
 
     -- prepare the main button row
     local bottom_button_line = {}
-	table.insert(bottom_button_line, 'sub_delay_minus')
-	table.insert(bottom_button_line, 'sub_delay_plus')
 	table.insert(bottom_button_line, 'cy_sub')
     table.insert(bottom_button_line, 'cy_audio')
     table.insert(bottom_button_line, 'tog_hdr')
@@ -301,6 +354,7 @@ function build_keyboard_controls()
     table.insert(bottom_button_line, 'pl_prev')
     table.insert(bottom_button_line, 'playpause')
     table.insert(bottom_button_line, 'pl_next')
+    table.insert(bottom_button_line, 'episode_list')
     table.insert(bottom_button_line, 'tog_info')
     table.insert(bottom_button_line, 'tog_fs')
 
@@ -618,37 +672,411 @@ local function track_menu_safe_text(value)
         :gsub('}', ')')
 end
 
+local language_names = {
+    en = 'English', eng = 'English', fr = 'French', fre = 'French', fra = 'French',
+    de = 'German', ger = 'German', deu = 'German', es = 'Spanish', spa = 'Spanish',
+    it = 'Italian', ita = 'Italian', pt = 'Portuguese', por = 'Portuguese',
+    ja = 'Japanese', jpn = 'Japanese', ko = 'Korean', kor = 'Korean',
+    zh = 'Chinese', chi = 'Chinese', zho = 'Chinese', ru = 'Russian', rus = 'Russian',
+    nl = 'Dutch', dut = 'Dutch', nld = 'Dutch', sv = 'Swedish', swe = 'Swedish',
+    no = 'Norwegian', nor = 'Norwegian', nb = 'Norwegian', nob = 'Norwegian',
+    da = 'Danish', dan = 'Danish', fi = 'Finnish', fin = 'Finnish',
+    pl = 'Polish', pol = 'Polish', tr = 'Turkish', tur = 'Turkish',
+    ar = 'Arabic', ara = 'Arabic', he = 'Hebrew', heb = 'Hebrew', hi = 'Hindi', hin = 'Hindi',
+    th = 'Thai', tha = 'Thai', id = 'Indonesian', ind = 'Indonesian',
+    ms = 'Malay', may = 'Malay', msa = 'Malay', vi = 'Vietnamese', vie = 'Vietnamese',
+    cs = 'Czech', cze = 'Czech', ces = 'Czech', hu = 'Hungarian', hun = 'Hungarian',
+    el = 'Greek', gre = 'Greek', ell = 'Greek', ro = 'Romanian', rum = 'Romanian', ron = 'Romanian',
+    uk = 'Ukrainian', ukr = 'Ukrainian', bg = 'Bulgarian', bul = 'Bulgarian',
+    hr = 'Croatian', hrv = 'Croatian', sr = 'Serbian', srp = 'Serbian',
+    sk = 'Slovak', slo = 'Slovak', slk = 'Slovak', sl = 'Slovenian', slv = 'Slovenian',
+    fa = 'Persian', per = 'Persian', fas = 'Persian', ta = 'Tamil', tam = 'Tamil',
+    te = 'Telugu', tel = 'Telugu', tl = 'Filipino', fil = 'Filipino',
+}
+
+local codec_names = {
+    eac3 = 'E-AC3', ac3 = 'AC3', truehd = 'TrueHD', dts = 'DTS', aac = 'AAC',
+    flac = 'FLAC', opus = 'Opus', vorbis = 'Vorbis', mp3 = 'MP3', mp2 = 'MP2',
+    pcm_s16le = 'PCM', pcm_s24le = 'PCM', alac = 'ALAC',
+    subrip = 'SRT', srt = 'SRT', ass = 'ASS', ssa = 'SSA', webvtt = 'VTT', mov_text = 'Text',
+    hdmv_pgs_subtitle = 'PGS', pgssub = 'PGS', dvd_subtitle = 'VobSub', dvdsub = 'VobSub',
+    dvb_subtitle = 'DVB',
+}
+
+local function channel_label(count)
+    count = tonumber(count)
+    if not count or count <= 0 then return nil end
+    if count == 1 then return 'Mono' end
+    if count == 2 then return 'Stereo' end
+    if count == 6 then return '5.1' end
+    if count == 8 then return '7.1' end
+    return count .. ' ch'
+end
+
+-- A track label: 'English · 5.1 · E-AC3 · Title', and short tags
+-- (DEFAULT, FORCED, SDH, EXTERNAL) that show in grey after it.
 local function track_menu_label(type, track, index)
-    local language = track_menu_safe_text(track.lang or 'und'):upper()
+    local lang = tostring(track.lang or ''):lower()
+    local language = language_names[lang] or (lang ~= '' and lang ~= 'und' and lang:upper()) or nil
+
+    local parts = {}
+    if language then parts[#parts + 1] = language end
+    if type == 'audio' then
+        local channels = channel_label(track['demux-channel-count'] or track['audio-channels'])
+        if channels then parts[#parts + 1] = channels end
+    end
+    local codec = track.codec and (codec_names[track.codec] or tostring(track.codec):upper()) or nil
+    if codec then parts[#parts + 1] = codec end
+
     local title = track_menu_safe_text(track.title)
-    if title == '' then
-        title = string.format('%s %d', nicetypes[type], index)
+    if title ~= '' and title:lower() ~= (language or ''):lower() then
+        parts[#parts + 1] = title
+    end
+    if #parts == 0 then
+        parts[1] = string.format('%s %d', nicetypes[type], index)
     end
 
-    local details = {}
-    if track.default then details[#details + 1] = 'Default' end
-    if track.forced then details[#details + 1] = 'Forced' end
-    if track.external then details[#details + 1] = 'External' end
-    if #details > 0 then
-        title = title .. '  [' .. table.concat(details, ', ') .. ']'
+    local tags = {}
+    if track.default then tags[#tags + 1] = 'DEFAULT' end
+    if track.forced then tags[#tags + 1] = 'FORCED' end
+    if track['hearing-impaired'] or title:upper():find('SDH', 1, true) then tags[#tags + 1] = 'SDH' end
+    if track.external then tags[#tags + 1] = 'EXTERNAL' end
+
+    return table.concat(parts, '  ·  '), table.concat(tags, '  ')
+end
+
+local function same_episode(a, season, episode)
+    return type(a) == 'table'
+        and tonumber(a.season) == season
+        and tonumber(a.episode) == episode
+end
+
+-- Cuts text to about maxchars characters and adds '...'. UTF-8 safe.
+local function truncate_menu_text(text, maxchars)
+    local function count(value)
+        return (value:len() + select(2, value:gsub('[^\128-\193]', '')) * 2) / 3
+    end
+    if count(text) <= maxchars then return text end
+    local limit = math.max(0, maxchars - 3)
+    while count(text) > limit do
+        text = text:gsub('.[\128-\191]*$', '')
+    end
+    return text .. '...'
+end
+
+local function streamee_current_season(data, playlist_pos)
+    if type(data.current) == 'table' and tonumber(data.current.season) then
+        return tonumber(data.current.season)
+    end
+    for _, entry in ipairs(data.episodes) do
+        if tonumber(entry.playlist_index) == playlist_pos then
+            return tonumber(entry.season)
+        end
+    end
+    return nil
+end
+
+-- Season key for files without a season number (for example extras).
+local OTHER_SEASON = -1
+
+-- The episode menu model. Streamee publishes the show's episodes (or the
+-- files of a season pack) in user-data/streamee-episode-list. Without that
+-- list, an MPV playlist of more than one file is shown instead.
+-- A show with more than one season gets season tabs; the list shows only
+-- the episodes of the open season.
+local function episode_menu_model()
+    local model = { items = {}, seasons = {}, tabs = false, title = 'PLAYLIST' }
+    local playlist_pos = mp.get_property_number('playlist-pos', -1)
+    local data = streamee_episode_list
+
+    if type(data) == 'table' and type(data.episodes) == 'table' and #data.episodes > 0 then
+        local by_key = {}
+        for _, entry in ipairs(data.episodes) do
+            local key = tonumber(entry.season) or OTHER_SEASON
+            local season = by_key[key]
+            if not season then
+                season = { key = key, entries = {}, aired = 0, watched = 0 }
+                if key == 0 then
+                    season.label, season.name = 'SP', 'SPECIALS'
+                elseif key == OTHER_SEASON then
+                    season.label, season.name = 'MORE', 'MORE'
+                else
+                    season.label, season.name = 'S' .. key, 'SEASON ' .. key
+                end
+                by_key[key] = season
+                table.insert(model.seasons, season)
+            end
+            table.insert(season.entries, entry)
+            if entry.upcoming ~= true then
+                season.aired = season.aired + 1
+                if entry.watched == true then season.watched = season.watched + 1 end
+            end
+        end
+        model.tabs = #model.seasons > 1
+        model.max_rows = 0
+        for _, season in ipairs(model.seasons) do
+            model.max_rows = math.max(model.max_rows, #season.entries)
+        end
+
+        local current = streamee_current_season(data, playlist_pos) or OTHER_SEASON
+        if not by_key[current] then current = model.seasons[1].key end
+        local open = state.episode_menu_open_season
+        if open == nil or not by_key[open] then open = current end
+        model.current_season = current
+        model.open_season = open
+
+        for _, entry in ipairs(by_key[open].entries) do
+            local season = tonumber(entry.season)
+            local episode = tonumber(entry.episode)
+            local playlist_index = tonumber(entry.playlist_index)
+            local upcoming = entry.upcoming == true
+
+            local selected = false
+            if not upcoming then
+                if playlist_index then
+                    selected = playlist_index == playlist_pos
+                else
+                    selected = same_episode(data.current, season, episode)
+                end
+            end
+
+            local title = track_menu_safe_text(entry.title)
+            local label = episode and string.format('E%02d', episode) or ''
+            if title ~= '' then
+                label = label ~= '' and (label .. '  ' .. title) or title
+            end
+            if label == '' then
+                label = 'Episode'
+            end
+
+            local note = entry.note and track_menu_safe_text(entry.note) or nil
+            local progress = tonumber(entry.progress)
+            local reserve = (note and (#note + 4)) or (progress and 7) or 0
+
+            model.items[#model.items + 1] = {
+                label = truncate_menu_text(label, episode_menu_title_chars - reserve),
+                selected = selected,
+                watched = entry.watched == true,
+                upcoming = upcoming,
+                progress = progress,
+                note = note,
+                value = {
+                    season = season,
+                    episode = episode,
+                    playlist_index = playlist_index,
+                },
+            }
+        end
+
+        local title = 'EPISODES'
+        if type(data.title) == 'string' and data.title ~= '' then
+            title = track_menu_safe_text(data.title):upper()
+        end
+        model.title = truncate_menu_text(title, 24)
+
+        local season = by_key[open]
+        local detail
+        if season.aired > 0 and season.watched == season.aired then
+            detail = 'WATCHED'
+        elseif season.watched > 0 then
+            detail = string.format('%d/%d WATCHED', season.watched, season.aired)
+        else
+            detail = string.format('%d %s', season.aired, season.aired == 1 and 'EPISODE' or 'EPISODES')
+        end
+        model.detail = season.name .. '  ·  ' .. detail
+        return model
     end
 
-    return language .. '  ' .. title
+    local playlist = mp.get_property_native('playlist', {})
+    if #playlist > 1 then
+        for index, entry in ipairs(playlist) do
+            local name = entry.title
+            if not name or name == '' then
+                name = tostring(entry.filename or ''):gsub('^.*[/\\]', '')
+            end
+            model.items[#model.items + 1] = {
+                label = truncate_menu_text(track_menu_safe_text(name), episode_menu_title_chars),
+                selected = (index - 1) == playlist_pos,
+                value = { playlist_index = index - 1 },
+            }
+        end
+        model.detail = string.format('%d FILES', #playlist)
+    end
+    return model
+end
+
+local function build_episode_menu_items()
+    return episode_menu_model().items
+end
+
+-- The position of the playing episode in the published episode list.
+local function current_episode_index()
+    local data = streamee_episode_list
+    if type(data) ~= 'table' or type(data.episodes) ~= 'table' then return nil end
+    local playlist_pos = mp.get_property_number('playlist-pos', -1)
+    for index, entry in ipairs(data.episodes) do
+        local playlist_index = tonumber(entry.playlist_index)
+        if playlist_index then
+            if playlist_index == playlist_pos then return index end
+        elseif same_episode(data.current, tonumber(entry.season), tonumber(entry.episode)) then
+            return index
+        end
+    end
+    return nil
+end
+
+-- 'S02E05 · Episode title' for a list entry.
+local function episode_entry_label(entry)
+    local season, episode = tonumber(entry.season), tonumber(entry.episode)
+    local code = (season and episode) and string.format('S%02dE%02d', season, episode) or ''
+    local title = track_menu_safe_text(entry.title)
+    if code ~= '' and title ~= '' then return code .. '  ·  ' .. title end
+    return code ~= '' and code or title
+end
+
+-- The label of the next (delta 1) or previous (delta -1) episode, if known.
+local function adjacent_episode_label(delta)
+    local index = current_episode_index()
+    if not index then return nil end
+    local entry = streamee_episode_list.episodes[index + delta]
+    if not entry or entry.upcoming == true then return nil end
+    local label = episode_entry_label(entry)
+    return label ~= '' and truncate_menu_text(label, 48) or nil
+end
+
+-- Season tabs. A tab is as wide as its label. When the tabs do not fit, two
+-- arrow buttons scroll them.
+local episode_tab_gap = 4
+local episode_tab_arrow_w = 26
+
+local function episode_tab_width(season)
+    return 22 + 9 * #season.label
+end
+
+-- The last tab that fits from tab 'first' in 'avail' pixels.
+local function episode_tab_range(seasons, first, avail)
+    local x, last = 0, first - 1
+    for index = first, #seasons do
+        local w = episode_tab_width(seasons[index])
+        if x + w > avail then break end
+        x = x + w + episode_tab_gap
+        last = index
+    end
+    return last
+end
+
+-- The width for tabs, and if the tabs need arrow buttons.
+local function episode_tab_space(seasons)
+    local avail = episode_menu_width - 28
+    if episode_tab_range(seasons, 1, avail) < #seasons then
+        return avail - 2 * episode_tab_arrow_w, true
+    end
+    return avail, false
+end
+
+local function episode_tab_max_first(seasons)
+    local avail = episode_tab_space(seasons)
+    local max_first = #seasons
+    while max_first > 1 and episode_tab_range(seasons, max_first - 1, avail) >= #seasons do
+        max_first = max_first - 1
+    end
+    return max_first
+end
+
+-- Scrolls the tabs so that the tab of the open season is visible.
+local function reveal_episode_tab(model)
+    if not model.tabs then return end
+    local avail = episode_tab_space(model.seasons)
+    local index = 1
+    for i, season in ipairs(model.seasons) do
+        if season.key == model.open_season then index = i end
+    end
+    local first = limit_range(1, episode_tab_max_first(model.seasons), state.episode_tab_first or 1)
+    if index < first then first = index end
+    while first < index and episode_tab_range(model.seasons, first, avail) < index do
+        first = first + 1
+    end
+    state.episode_tab_first = first
+end
+
+-- The first list row, so that the selected row is near the centre.
+local function centred_first_row(items)
+    local selected = 1
+    for index, item in ipairs(items) do
+        if item.selected then
+            selected = index
+            break
+        end
+    end
+    local max_first = math.max(1, #items - track_menu_max_visible + 1)
+    return limit_range(1, max_first, selected - math.floor(track_menu_max_visible / 2))
+end
+
+local function request_streamee_episode(value)
+    if type(value) ~= 'table' then return end
+
+    -- A file of the current playlist plays from the playlist. It does not
+    -- start a new source search.
+    local playlist_index = value.playlist_index
+    if playlist_index then
+        if playlist_index >= 0 and playlist_index < mp.get_property_number('playlist-count', 0) then
+            if playlist_index ~= mp.get_property_number('playlist-pos', -1) then
+                mp.commandv('playlist-play-index', tostring(playlist_index))
+            end
+        else
+            show_message('This file is not ready yet.')
+        end
+        return
+    end
+
+    local season, episode = value.season, value.episode
+    if not (season and episode) then return end
+
+    local current = type(streamee_episode_list) == 'table' and streamee_episode_list.current or nil
+    if same_episode(current, season, episode) then return end
+
+    if not mp.get_property_bool('user-data/streamee-smart-next-available', false) then
+        show_message('Episode switching is not available for this source.')
+        return
+    end
+
+    local direction = 'next'
+    if type(current) == 'table' then
+        local current_season = tonumber(current.season) or 0
+        local current_episode = tonumber(current.episode) or 0
+        if season < current_season or (season == current_season and episode < current_episode) then
+            direction = 'previous'
+        end
+    end
+
+    local previous_request = mp.get_property_number('user-data/streamee-smart-next-request', 0)
+    local request_id = math.max(previous_request + 1, math.floor(mp.get_time() * 1000))
+    mp.set_property('user-data/streamee-smart-episode-target', string.format('%d:%d', season, episode))
+    mp.set_property('user-data/streamee-smart-episode-direction', direction)
+    mp.set_property_number('user-data/streamee-smart-next-request', request_id)
+    show_message(string.format('Finding S%02dE%02d...', season, episode))
 end
 
 local function build_track_menu_items(type)
+    if type == 'episodes' then
+        return build_episode_menu_items()
+    end
+
     local current = mp.get_property(type)
     local items = {
         {
-            label = texts.off,
+            label = 'Off',
             value = 'no',
             selected = current == nil or current == 'no',
         },
     }
 
     for index, track in ipairs(tracks_osc[type] or {}) do
+        local label, tags = track_menu_label(type, track, index)
+        label = truncate_menu_text(label, tags ~= '' and 34 or 42)
         items[#items + 1] = {
-            label = track_menu_label(type, track, index),
+            label = label,
+            tags = tags ~= '' and tags or nil,
             value = track.id,
             selected = tonumber(current) == tonumber(track.id),
         }
@@ -657,11 +1085,37 @@ local function build_track_menu_items(type)
     return items
 end
 
+-- The tooltip of the audio or subtitle button: the label of the current track.
+local function current_track_tooltip(type)
+    local name = type == 'audio' and 'Audio' or 'Subtitles'
+    local index = get_track(type)
+    local track = index > 0 and (tracks_osc[type] or {})[index] or nil
+    if not track then return name .. ': Off' end
+    local label, tags = track_menu_label(type, track, index)
+    label = truncate_menu_text(label, 46)
+    if tags ~= '' then label = label .. '  ·  ' .. tags end
+    return name .. ': ' .. label
+end
+
+-- Keys that control an open menu.
+local track_menu_keys = {
+    {'UP', 'streamee-menu-up'}, {'DOWN', 'streamee-menu-down'},
+    {'PGUP', 'streamee-menu-page-up'}, {'PGDWN', 'streamee-menu-page-down'},
+    {'ENTER', 'streamee-menu-enter'}, {'KP_ENTER', 'streamee-menu-kp-enter'},
+    {'LEFT', 'streamee-menu-left'}, {'RIGHT', 'streamee-menu-right'},
+}
+local add_track_menu_keys -- set after the menu functions
+
 local function close_track_menu()
     if not state.track_menu_type then return end
     state.track_menu_type = nil
     state.track_menu_first = 1
+    state.track_menu_focus = nil
+    state.track_menu_keyboard = false
     mp.remove_key_binding(track_menu_escape_binding)
+    for _, key in ipairs(track_menu_keys) do
+        mp.remove_key_binding(key[2])
+    end
     request_init()
 end
 
@@ -681,6 +1135,12 @@ local function open_track_menu(type)
 
     update_tracklist()
     state.track_menu_type = type
+    if type == 'episodes' then
+        -- Always open at the season that plays now.
+        state.episode_menu_open_season = nil
+        state.episode_tab_first = 1
+        reveal_episode_tab(episode_menu_model())
+    end
     local items = build_track_menu_items(type)
     local selected = 1
     for index, item in ipairs(items) do
@@ -696,15 +1156,112 @@ local function open_track_menu(type)
         selected - math.floor(track_menu_max_visible / 2)
     )
 
+    state.track_menu_focus = selected
+    state.track_menu_keyboard = false
+
     mp.remove_key_binding(track_menu_escape_binding)
     mp.add_forced_key_binding('ESC', track_menu_escape_binding, close_track_menu)
+    add_track_menu_keys()
     show_osc()
     request_init()
 end
 
+-- Shows the episodes of one season (a click on a season tab).
+local function select_episode_menu_season(key)
+    state.episode_menu_open_season = key
+    local model = episode_menu_model()
+    reveal_episode_tab(model)
+    state.track_menu_first = centred_first_row(model.items)
+    request_init()
+end
+
+local function scroll_episode_tabs(delta)
+    local model = episode_menu_model()
+    if not model.tabs then return end
+    state.episode_tab_first = limit_range(1, episode_tab_max_first(model.seasons),
+        (state.episode_tab_first or 1) + delta)
+    request_init()
+end
+
+-- Keyboard control: Up/Down move the focus, Enter selects, Left/Right
+-- change the season tab.
+local function move_track_menu_focus(delta)
+    local items = build_track_menu_items(state.track_menu_type)
+    if #items == 0 then return end
+    local focus = limit_range(1, #items, (state.track_menu_focus or 0) + delta)
+    state.track_menu_focus = focus
+    state.track_menu_keyboard = true
+    if focus < state.track_menu_first then
+        state.track_menu_first = focus
+    elseif focus > state.track_menu_first + track_menu_max_visible - 1 then
+        state.track_menu_first = focus - track_menu_max_visible + 1
+    end
+    show_osc()
+    request_init()
+end
+
+local function switch_episode_tab(delta)
+    if state.track_menu_type ~= 'episodes' then return end
+    local model = episode_menu_model()
+    if not model.tabs then return end
+    for index, season in ipairs(model.seasons) do
+        if season.key == model.open_season then
+            local target = model.seasons[index + delta]
+            if target then
+                select_episode_menu_season(target.key)
+                state.track_menu_focus = state.track_menu_first
+                state.track_menu_keyboard = true
+                show_osc()
+            end
+            return
+        end
+    end
+end
+
+local activate_track_menu_focus -- set after select_track_menu_item
+
+add_track_menu_keys = function ()
+    local actions = {
+        ['streamee-menu-up'] = function () move_track_menu_focus(-1) end,
+        ['streamee-menu-down'] = function () move_track_menu_focus(1) end,
+        ['streamee-menu-page-up'] = function () move_track_menu_focus(-track_menu_max_visible) end,
+        ['streamee-menu-page-down'] = function () move_track_menu_focus(track_menu_max_visible) end,
+        ['streamee-menu-enter'] = function () activate_track_menu_focus() end,
+        ['streamee-menu-kp-enter'] = function () activate_track_menu_focus() end,
+        ['streamee-menu-left'] = function () switch_episode_tab(-1) end,
+        ['streamee-menu-right'] = function () switch_episode_tab(1) end,
+    }
+    -- LEFT and RIGHT change the season tab only in the episode menu. The
+    -- other menus leave them free, so that they still seek.
+    local has_tabs = state.track_menu_type == 'episodes'
+    for _, key in ipairs(track_menu_keys) do
+        mp.remove_key_binding(key[2])
+        if has_tabs or (key[1] ~= 'LEFT' and key[1] ~= 'RIGHT') then
+            mp.add_forced_key_binding(key[1], key[2], actions[key[2]], {repeatable = true})
+        end
+    end
+end
+
 local function select_track_menu_item(type, value)
+    if type == 'episodes' then
+        close_track_menu()
+        request_streamee_episode(value)
+        return
+    end
     mp.commandv('set', type, value)
     close_track_menu()
+end
+
+activate_track_menu_focus = function ()
+    local menu_type = state.track_menu_type
+    if not menu_type then return end
+    local item = build_track_menu_items(menu_type)[state.track_menu_focus or 0]
+    if not item then return end
+    if item.upcoming then
+        show_message((item.note or 'Not aired yet') .. '.')
+        return
+    end
+    select_track_menu_item(menu_type, item.value)
 end
 
 local segment_feedback_yes_binding = 'streamee-segment-feedback-yes'
@@ -787,6 +1344,66 @@ local function show_segment_feedback_prompt(request_id, kind, source, mode, coun
     state.segment_feedback_timer:resume()
     show_osc()
     request_init()
+end
+
+--
+-- Text measurement and panels
+--
+
+-- A hidden overlay that measures text, so that panels fit their text.
+local text_measure = mp.create_osd_overlay('ass-events')
+text_measure.hidden = true
+text_measure.compute_bounds = true
+local text_width_cache, text_width_cache_size = {}, 0
+
+function measure_text_width(text, style)
+    local key = style .. '\1' .. text .. '\1' .. osc_param.playresx
+    local cached = text_width_cache[key]
+    if cached then return cached end
+    text_measure.res_x = math.max(1, math.floor(osc_param.playresx))
+    text_measure.res_y = math.max(1, math.floor(osc_param.playresy))
+    text_measure.data = '{\\an7\\pos(0,0)}' .. style .. text
+    local bounds = text_measure:update()
+    local width
+    if bounds and bounds.x0 and bounds.x1 and bounds.x1 > bounds.x0 then
+        width = bounds.x1 - bounds.x0
+    else
+        width = text:len() * 9
+    end
+    if text_width_cache_size > 300 then
+        text_width_cache, text_width_cache_size = {}, 0
+    end
+    text_width_cache[key] = width
+    text_width_cache_size = text_width_cache_size + 1
+    return width
+end
+
+-- A filled rectangle with its top-left corner at (x, y).
+function ass_panel_rect(ass, x, y, w, h, style, extra_tags)
+    ass:new_event()
+    ass:pos(x, y)
+    ass:an(7)
+    ass:append(style)
+    if extra_tags then ass:append(extra_tags) end
+    ass:draw_start()
+    ass:rect_cw(0, 0, w, h)
+    ass:draw_stop()
+end
+
+-- A tooltip in a small dark panel, centred on cx. With 'above', the bottom
+-- of the panel is at y; else the top of the panel is at y.
+function render_tooltip_panel(ass, text, cx, y, above)
+    if not text or text == '' then return end
+    local w = measure_text_width(text, osc_styles.TooltipText) + 20
+    local h = 26
+    local x = limit_range(6, osc_param.playresx - w - 6, cx - w / 2)
+    local top = above and (y - h) or y
+    ass_panel_rect(ass, x, top, w, h, osc_styles.TooltipBg, '{\\1a&H10&\\3a&H60&}')
+    ass:new_event()
+    ass:pos(x + w / 2, top + h / 2)
+    ass:an(5)
+    ass:append(osc_styles.TooltipText)
+    ass:append(text)
 end
 
 --
@@ -971,7 +1588,8 @@ function render_elements(master_ass)
     -- render iterations because the title may be rendered before the slider.
     state.forced_title = nil
     local thumbfast_requested = false
-    if thumbfast.disabled then
+    local tooltip_queue = {}
+    if thumbfast.disabled and not state.track_menu_type then
         local se, ae = state.slider_element, elements[state.active_element]
         if user_opts.chapter_fmt ~= "no" and se and (ae == se or (not ae and mouse_hit(se))) then
             local dur = mp.get_property_number("duration", 0)
@@ -990,6 +1608,16 @@ function render_elements(master_ass)
         local style_ass = assdraw.ass_new()
         style_ass:merge(element.style_ass)
         ass_append_alpha(style_ass, element.layout.alpha, 0)
+        -- Menu row backgrounds that show only under the mouse.
+        if element.hover_only and not element.hover_focus and not mouse_hit(element) then
+            style_ass:append('{\\alpha&HFF&}')
+        end
+
+        -- Hover colour for controls.
+        if element.hover_style and element.eventresponder and
+            state.active_element ~= n and mouse_hit(element) then
+            style_ass:append(element.hover_style)
+        end
 
         if element.eventresponder and (state.active_element == n) then
             -- run render event functions
@@ -1039,13 +1667,25 @@ function render_elements(master_ass)
             local semantic_segments = element.slider.semantic_segment_positions or {}
             local has_semantic_segments = #semantic_segments > 0
 
+            local is_seekbar = element == state.slider_element
+            local hovered = is_seekbar and not state.track_menu_type and
+                (mouse_hit(element) or elements[state.active_element] == element)
+            if is_seekbar and hovered ~= (state.seekbar_hover or false) then
+                -- Make the seekbar taller (layout) while the mouse is on it.
+                state.seekbar_hover = hovered
+                request_init()
+            end
+            local show_handle = (not is_seekbar) or hovered
+
             if pos and not has_segments then
                 xp = get_slider_ele_pos_for(element, pos)
-				if slider_lo.square_handle then
-					elem_ass:rect_cw(xp - rh, 0, xp + rh, elem_geo.h)
-				else
-					ass_draw_cir_cw(elem_ass, xp, elem_geo.h/2, rh)
-				end
+                if show_handle then
+                    if slider_lo.square_handle then
+                        elem_ass:rect_cw(xp - rh, 0, xp + rh, elem_geo.h)
+                    else
+                        ass_draw_cir_cw(elem_ass, xp, elem_geo.h/2, rh)
+                    end
+                end
 				elem_ass:rect_cw(0, slider_lo.gap, xp, elem_geo.h - slider_lo.gap)
             elseif pos then
                 xp = get_slider_ele_pos_for(element, pos)
@@ -1176,32 +1816,25 @@ function render_elements(master_ass)
 
             if has_semantic_segments then
                 local progress_x = fill_x or 0
-                local semantic_rects = {
-                    [osc_styles.SeekbarChapterSpecial] = {},
-                    [osc_styles.SeekbarChapterSpecialDim] = {},
-                }
-
+                local semantic_rects, semantic_order = {}, {}
                 for _, segment in ipairs(semantic_segments) do
-                    local played_end = math.min(segment.finish, progress_x)
-                    if played_end > segment.start then
-                        table.insert(semantic_rects[segment.played_style], {
-                            x1 = segment.start,
-                            x2 = played_end,
-                        })
-                    end
-                    local unplayed_start = math.max(segment.start, progress_x)
-                    if segment.finish > unplayed_start then
-                        table.insert(semantic_rects[segment.unplayed_style], {
-                            x1 = unplayed_start,
-                            x2 = segment.finish,
-                        })
+                    for _, part in ipairs({
+                        {style = segment.played_style, x1 = segment.start,
+                         x2 = math.min(segment.finish, progress_x)},
+                        {style = segment.unplayed_style, x1 = math.max(segment.start, progress_x),
+                         x2 = segment.finish},
+                    }) do
+                        if part.style and part.x2 > part.x1 then
+                            if not semantic_rects[part.style] then
+                                semantic_rects[part.style] = {}
+                                table.insert(semantic_order, part.style)
+                            end
+                            table.insert(semantic_rects[part.style], {x1 = part.x1, x2 = part.x2})
+                        end
                     end
                 end
 
-                for _, style in ipairs({
-                    osc_styles.SeekbarChapterSpecial,
-                    osc_styles.SeekbarChapterSpecialDim,
-                }) do
+                for _, style in ipairs(semantic_order) do
                     if #semantic_rects[style] > 0 then
                         elem_ass:new_event()
                         elem_ass:pos(element.hitbox.x1, element.hitbox.y1)
@@ -1257,7 +1890,7 @@ function render_elements(master_ass)
                 elem_ass:draw_stop()
             end
 
-            if (has_segments or has_semantic_segments) and xp then
+            if (has_segments or has_semantic_segments) and xp and show_handle then
                 elem_ass:new_event()
                 elem_ass:pos(element.hitbox.x1, element.hitbox.y1)
                 elem_ass:an(7)
@@ -1276,7 +1909,9 @@ function render_elements(master_ass)
             
             -- add tooltip
             if not (element.slider.tooltipF == nil) then
-                if mouse_hit(element) then
+                -- An open menu has priority: no seek time or thumbnail
+                -- shows under it.
+                if mouse_hit(element) and not state.track_menu_type then
                     local sliderpos = get_slider_value(element)
                     local tooltiplabel = element.slider.tooltipF(sliderpos)
                     local an = slider_lo.tooltip_an
@@ -1304,13 +1939,8 @@ function render_elements(master_ass)
                         end
                     end
 
-                    -- tooltip label
-                    elem_ass:new_event()
-                    elem_ass:pos(tx, ty)
-                    elem_ass:an(an)
-                    elem_ass:append(slider_lo.tooltip_style)
-                    ass_append_alpha(elem_ass, slider_lo.alpha, 0)
-                    elem_ass:append(tooltiplabel)
+                    -- tooltip label, in a panel above the seekbar
+                    table.insert(tooltip_queue, {tooltiplabel, tx, element.hitbox.y1 - 6, true})
                     
                     -- thumbnail
                     if not thumbfast.disabled then
@@ -1321,7 +1951,8 @@ function render_elements(master_ass)
                             local tooltip_font_size = 18
                             local thumbPad = 4
                             local thumbMarginX = 18 / r_w
-                            local thumbMarginY = tooltip_font_size + thumbPad + 2 / r_h
+                            -- Above the time panel (26 px high, 6 px gap).
+                            local thumbMarginY = 40
                             local thumbX = math.min(osd_w - thumbfast.width - thumbMarginX, math.max(thumbMarginX, tx / r_w - thumbfast.width / 2))
                             local thumbY = (ty - thumbMarginY) / r_h - thumbfast.height
 
@@ -1385,34 +2016,28 @@ function render_elements(master_ass)
             elem_ass:append(buttontext)
             
             -- add tooltip
-			if not (element.tooltipF == nil) and element.enabled then
+            if not (element.tooltipF == nil) and element.enabled then
                 if mouse_hit(element) then
                     local tooltiplabel = element.tooltipF
-                    local an = 1
-                    local ty = element.hitbox.y1
-                    local tx = get_virt_mouse_pos()
-                    
-                    if ty < osc_param.playresy / 2 then
-						ty = element.hitbox.y2
-						an = 7
-					end
-
-                    -- tooltip label
                     if type(element.tooltipF) == 'function' then
-						tooltiplabel = element.tooltipF()
-					else
-						tooltiplabel = element.tooltipF
-					end
-                    elem_ass:new_event()
-                    elem_ass:pos(tx, ty)
-                    elem_ass:an(an)
-                    elem_ass:append(element.tooltip_style)
-                    elem_ass:append(tooltiplabel)
+                        tooltiplabel = element.tooltipF()
+                    end
+                    local cx = (element.hitbox.x1 + element.hitbox.x2) / 2
+                    if element.hitbox.y1 >= osc_param.playresy / 2 then
+                        table.insert(tooltip_queue, {tooltiplabel, cx, element.hitbox.y1 - 8, true})
+                    else
+                        table.insert(tooltip_queue, {tooltiplabel, cx, element.hitbox.y2 + 8, false})
+                    end
                 end
-			end
+            end
         end
 
         master_ass:merge(elem_ass)
+    end
+
+    -- Tooltips last, above all controls.
+    for _, tip in ipairs(tooltip_queue) do
+        render_tooltip_panel(master_ass, tip[1], tip[2], tip[3], tip[4])
     end
 
     if thumbfast_requested then
@@ -1559,11 +2184,10 @@ end
 
 function show_message(text, duration)
 
-    --print('text: '..text..'   duration: ' .. duration)
-    if duration == nil then
+    -- Script messages send the duration (seconds) as text.
+    duration = tonumber(duration)
+    if duration == nil or duration <= 0 then
         duration = tonumber(mp.get_property('options/osd-duration')) / 1000
-    elseif not type(duration) == 'number' then
-        print('duration: ' .. duration)
     end
 
     -- cut the text short, otherwise the following functions
@@ -1584,11 +2208,98 @@ function show_message(text, duration)
     request_tick()
 end
 
+local function measure_message_width(text)
+    return measure_text_width(text, osc_styles.MessageText)
+end
+
+-- One-line messages show in a panel at the top centre. It does not cover
+-- the controls or the subtitles.
+local function render_message_panel(ass, text, panel_y)
+    local text_w = measure_message_width(text)
+    local panel_w = math.min(osc_param.playresx - 40, text_w + 44)
+    local panel_h = 40
+    local panel_x = (osc_param.playresx - panel_w) / 2
+    panel_y = panel_y or 22
+
+    ass:new_event()
+    ass:pos(panel_x, panel_y)
+    ass:an(7)
+    ass:append(osc_styles.MessageBg)
+    ass:append('{\\1a&H1C&\\3a&H60&}')
+    ass:draw_start()
+    ass_draw_rr_h_cw(ass, 0, 0, panel_w, panel_h, 2, false)
+    ass:draw_stop()
+
+    ass:new_event()
+    ass:pos(panel_x, panel_y)
+    ass:an(7)
+    ass:append(osc_styles.MessageAccent)
+    ass:draw_start()
+    ass:rect_cw(0, 0, 3, panel_h)
+    ass:draw_stop()
+
+    ass:new_event()
+    ass:pos(panel_x + 3 + (panel_w - 3) / 2, panel_y + panel_h / 2)
+    ass:an(5)
+    ass:append(osc_styles.MessageText)
+    ass:append(text)
+end
+
+-- A panel with a volume icon, a bar and the volume in per cent.
+local function render_volume_panel(ass, y)
+    local volume = mp.get_property_number('volume', 0)
+    local muted = mp.get_property_bool('mute', false)
+    local panel_w, panel_h = 300, 40
+    local panel_x = (osc_param.playresx - panel_w) / 2
+    ass_panel_rect(ass, panel_x, y, panel_w, panel_h, osc_styles.MessageBg, '{\\1a&H1C&\\3a&H60&}')
+    ass_panel_rect(ass, panel_x, y, 3, panel_h, osc_styles.MessageAccent)
+
+    ass:new_event()
+    ass:pos(panel_x + 30, y + panel_h / 2)
+    ass:an(5)
+    ass:append(osc_styles.PanelIcon)
+    ass:append(muted and icons.volume_mute or icons.volume)
+
+    local bar_x, bar_w = panel_x + 54, 180
+    ass_panel_rect(ass, bar_x, y + panel_h / 2 - 2, bar_w, 4, osc_styles.PanelTrack)
+    if not muted then
+        local fill = math.max(0, math.min(1, volume / 100)) * bar_w
+        if fill > 0 then
+            ass_panel_rect(ass, bar_x, y + panel_h / 2 - 2, fill, 4, osc_styles.MessageAccent)
+        end
+    end
+
+    ass:new_event()
+    ass:pos(panel_x + panel_w - 16, y + panel_h / 2)
+    ass:an(6)
+    ass:append(osc_styles.MessageText)
+    ass:append(muted and 'Muted' or string.format('%d%%', math.floor(volume + 0.5)))
+end
+
+-- Buffering (centre) and volume (top) panels.
+function render_status_panels(ass, message_shown)
+    if state.buffering then
+        local percent = tonumber(state.buffering_percent)
+        local text = 'Buffering'
+        if percent and percent > 0 and percent < 100 then
+            text = string.format('Buffering  ·  %d%%', percent)
+        end
+        render_message_panel(ass, text, osc_param.playresy / 2 - 20)
+    end
+    if (state.volume_panel_until or 0) > mp.get_time() then
+        render_volume_panel(ass, message_shown and 70 or 22)
+    end
+end
+
 function render_message(ass)
     if state.message_hide_timer and state.message_hide_timer:is_enabled() and
        state.message_text
     then
         local _, lines = string.gsub(state.message_text, '\\N', '')
+        if lines == 0 and state.message_text:len() <= 160 then
+            render_message_panel(ass, state.message_text)
+            return true
+        end
 
         local fontsize = tonumber(mp.get_property('options/osd-font-size'))
         local outline = tonumber(mp.get_property('options/osd-border-size'))
@@ -1806,14 +2517,14 @@ layouts = function ()
     --
     new_element('seekbarbg', 'box')
     lo = add_layout('seekbarbg')
-    lo.geometry = {x = refX , y = refY - 97 , an = 5, w = osc_geo.w - 50, h = 7}
+    lo.geometry = {x = refX, y = refY - 97, an = 5, w = osc_geo.w - 50, h = state.seekbar_hover and 10 or 7}
     lo.layer = 13
     lo.style = osc_styles.SeekbarBg
     lo.alpha[1] = 72
     lo.alpha[3] = 72
 
     lo = add_layout('seekbar')
-    lo.geometry = {x = refX, y = refY - 97 , an = 5, w = osc_geo.w - 50, h = 7}
+    lo.geometry = {x = refX, y = refY - 97, an = 5, w = osc_geo.w - 50, h = state.seekbar_hover and 10 or 7}
 	lo.mouse_hitbox_height = 24
 	lo.style = osc_styles.SeekbarFg
     lo.slider.gap = 0
@@ -1850,56 +2561,31 @@ layouts = function ()
 
 	-- Time
     lo = add_layout('tc_left')
-    lo.geometry = {x = 25, y = refY - 84, an = 7, w = 64, h = 20}
+    lo.geometry = {x = 25, y = refY - 84, an = 7, w = 220, h = 20}
     lo.style = osc_styles.Time	
 	
-    lo = add_layout('sub_delay_label')
-    lo.geometry = {x = 39, y = 35, an = 5, w = 32, h = 24}
-    lo.style = osc_styles.DelayLabel
-
-    new_element('sub_delay_minus_border', 'box')
-    lo = add_layout('sub_delay_minus_border')
-    lo.geometry = {x = 89, y = 35, an = 5, w = 58, h = 24}
-    lo.style = osc_styles.StatusButtonBorder
-    lo.layer = 49
-    lo.alpha[1] = 255
-    lo.alpha[3] = 80
-    lo.box.radius = 4
-
-    lo = add_layout('sub_delay_minus')
-    lo.geometry = {x = 89, y = 35, an = 5, w = 58, h = 24}
-    lo.style = osc_styles.DelayCtrl
-
-    new_element('sub_delay_plus_border', 'box')
-    lo = add_layout('sub_delay_plus_border')
-    lo.geometry = {x = 153, y = 35, an = 5, w = 58, h = 24}
-    lo.style = osc_styles.StatusButtonBorder
-    lo.layer = 49
-    lo.alpha[1] = 255
-    lo.alpha[3] = 80
-    lo.box.radius = 4
-
-    lo = add_layout('sub_delay_plus')
-    lo.geometry = {x = 153, y = 35, an = 5, w = 58, h = 24}
-    lo.style = osc_styles.DelayCtrl
-
-
     lo = add_layout('tc_right')
-    lo.geometry = {x = osc_geo.w - 25 , y = refY -84, an = 9, w = 64, h = 20}
+    lo.geometry = {x = osc_geo.w - 25 , y = refY -84, an = 9, w = 160, h = 20}
     lo.style = osc_styles.Time	
 
     lo = add_layout('cy_audio')
 	lo.geometry = {x = 87, y = refY - 40, an = 5, w = 24, h = 24}
-    lo.style = osc_styles.Ctrl3
+    lo.style = osc_styles.Ctrl3 .. (state.track_menu_type == 'audio' and osc_styles.ControlActive or '')
     lo.visible = (osc_param.playresx >= 540)
 
     lo = add_layout('hdr_button_border')
     lo.geometry = {x = 147, y = refY - 40, an = 5, w = 44, h = 24}
-    lo.style = osc_styles.StatusButtonBorder
+    if streamee_hdr_state == 'on' then
+        -- On: a filled accent button.
+        lo.style = osc_styles.StatusButtonOn
+        lo.alpha[1] = 0
+    else
+        lo.style = osc_styles.StatusButtonBorder
+        lo.alpha[1] = 255
+        lo.alpha[3] = 136
+    end
     lo.layer = 49
-    lo.alpha[1] = 255
-    lo.alpha[3] = (streamee_hdr_state == 'on') and 32 or 136
-    lo.box.radius = 4
+    lo.box.radius = 1
 
     lo = add_layout('tog_hdr')
     lo.geometry = {x = 147, y = refY - 40, an = 5, w = 44, h = 24}
@@ -1911,8 +2597,8 @@ layouts = function ()
     lo.style = osc_styles.StatusButtonBorder
     lo.layer = 49
     lo.alpha[1] = 255
-    lo.alpha[3] = 32
-    lo.box.radius = 4
+    lo.alpha[3] = 136
+    lo.box.radius = 1
 
     lo = add_layout('restart_svp')
     lo.geometry = {x = 217, y = refY - 40, an = 5, w = 44, h = 24}
@@ -1921,92 +2607,312 @@ layouts = function ()
 	
     lo = add_layout('cy_sub')
     lo.geometry = {x = 37, y = refY - 40, an = 5, w = 24, h = 24}
-    lo.style = osc_styles.Ctrl3
+    lo.style = osc_styles.Ctrl3 .. (state.track_menu_type == 'sub' and osc_styles.ControlActive or '')
     lo.visible = (osc_param.playresx >= 600)
 
     if state.track_menu_type and elements['track_menu_bg'] then
-        local item_count = #build_track_menu_items(state.track_menu_type)
+        local is_episodes = state.track_menu_type == 'episodes'
+        local model = is_episodes and episode_menu_model() or nil
+        local menu_w = is_episodes and episode_menu_width or track_menu_width
+        local item_count = model and #model.items or #build_track_menu_items(state.track_menu_type)
         local visible_count = math.min(track_menu_max_visible, item_count - state.track_menu_first + 1)
-        local header_height = 28
-        local menu_height = header_height + visible_count * track_menu_row_height + 10
-        local anchor_x = state.track_menu_type == 'audio' and 87 or 37
-        local menu_x = limit_range(12, osc_param.playresx - track_menu_width - 12,
-            anchor_x - track_menu_width / 2)
-        local menu_bottom = refY - 58
+        -- With season tabs, the list keeps the height of the longest season,
+        -- so that the tabs stay under the mouse when the season changes.
+        local list_rows = visible_count
+        if model and model.tabs then
+            list_rows = math.min(track_menu_max_visible, math.max(visible_count, model.max_rows))
+        end
+        local header_height = 32
+        local tab_height = (model and model.tabs) and 34 or 0
+        local row_h = track_menu_row_height
+        local footer_height = elements['track_menu_footer_line'] and 42 or 0
+        local menu_height = header_height + tab_height + list_rows * row_h + 8 + footer_height
+        local anchor_x = 37
+        if state.track_menu_type == 'audio' then
+            anchor_x = 87
+        elseif is_episodes then
+            anchor_x = osc_geo.w - 137
+        end
+        -- In a narrow window the left edge wins, so the menu stays on the screen.
+        local menu_x = math.max(12, math.min(osc_param.playresx - menu_w - 12,
+            anchor_x - menu_w / 2))
+        -- The menu stays above the seekbar, so that it does not cover it.
+        local menu_bottom = refY - 114
         local menu_y = math.max(12, menu_bottom - menu_height)
+        local list_top = menu_y + header_height + tab_height
 
         lo = add_layout('track_menu_bg')
-        lo.geometry = {x = menu_x, y = menu_y, an = 7, w = track_menu_width, h = menu_height}
+        lo.geometry = {x = menu_x, y = menu_y, an = 7, w = menu_w, h = menu_height}
         lo.style = osc_styles.TrackMenuBg
         lo.layer = 80
-        lo.alpha[1] = 24
+        -- Almost opaque: the menu covers the media title.
+        lo.alpha[1] = 6
         lo.alpha[3] = 42
-        lo.box.radius = 6
+        lo.box.radius = 2
 
         lo = add_layout('track_menu_title')
-        lo.geometry = {x = menu_x + 12, y = menu_y + 7, an = 7, w = track_menu_width - 24, h = 20}
+        lo.geometry = {x = menu_x + 14, y = menu_y + header_height / 2, an = 4, w = menu_w * 0.5, h = header_height}
         lo.style = osc_styles.TrackMenuTitle
         lo.layer = 81
+        if not is_episodes then
+            lo.button.maxchars = 40
+        end
+
+        if elements['track_menu_title_detail'] then
+            lo = add_layout('track_menu_title_detail')
+            lo.geometry = {x = menu_x + menu_w - 14, y = menu_y + header_height / 2, an = 6, w = menu_w * 0.45, h = header_height}
+            lo.style = osc_styles.TrackMenuDetail
+            lo.layer = 81
+        end
+
+        -- Season tabs: a row of buttons under the title, with a line under
+        -- the open season.
+        if tab_height > 0 and elements['track_menu_tabbase'] then
+            local tab_top = menu_y + header_height
+            local tab_h = 28
+            local avail, arrows = episode_tab_space(model.seasons)
+            local first = state.episode_tab_first or 1
+            local last_tab = episode_tab_range(model.seasons, first, avail)
+            local x = menu_x + 14 + (arrows and episode_tab_arrow_w or 0)
+
+            lo = add_layout('track_menu_tabbase')
+            lo.geometry = {x = menu_x + 10, y = tab_top + tab_height - 2, an = 7, w = menu_w - 20, h = 1}
+            lo.style = osc_styles.TrackMenuDivider
+            lo.layer = 81
+
+            for index = first, last_tab do
+                local w = episode_tab_width(model.seasons[index])
+                local tab = elements['track_menu_tab_' .. index]
+
+                lo = add_layout('track_menu_tabhover_' .. index)
+                lo.geometry = {x = x, y = tab_top + 2, an = 7, w = w, h = tab_h}
+                lo.style = osc_styles.TrackMenuRowHover
+                lo.layer = 81
+                lo.alpha[1] = 232
+                lo.box.radius = 1
+
+                lo = add_layout('track_menu_tab_' .. index)
+                lo.geometry = {x = x + w / 2, y = tab_top + 2 + tab_h / 2, an = 5, w = w, h = tab_h}
+                if tab.season_tab_active then
+                    lo.style = osc_styles.SeasonTabActive
+                elseif tab.season_tab_current then
+                    lo.style = osc_styles.SeasonTabCurrent
+                elseif tab.season_tab_watched then
+                    lo.style = osc_styles.SeasonTabWatched
+                else
+                    lo.style = osc_styles.SeasonTab
+                end
+                lo.layer = 82
+
+                if tab.season_tab_active and elements['track_menu_tabline'] then
+                    lo = add_layout('track_menu_tabline')
+                    lo.geometry = {x = x, y = tab_top + tab_height - 3, an = 7, w = w, h = 3}
+                    lo.style = osc_styles.TrackMenuRowSelected
+                    lo.layer = 82
+                end
+                x = x + w + episode_tab_gap
+            end
+
+            if arrows then
+                lo = add_layout('track_menu_tab_prev')
+                lo.geometry = {x = menu_x + 14 + episode_tab_arrow_w / 2 - 4, y = tab_top + 2 + tab_h / 2, an = 5, w = episode_tab_arrow_w, h = tab_h}
+                lo.style = osc_styles.SeasonTabArrow
+                lo.layer = 82
+                lo = add_layout('track_menu_tab_next')
+                lo.geometry = {x = menu_x + menu_w - 14 - episode_tab_arrow_w / 2 + 4, y = tab_top + 2 + tab_h / 2, an = 5, w = episode_tab_arrow_w, h = tab_h}
+                lo.style = osc_styles.SeasonTabArrow
+                lo.layer = 82
+            end
+        end
+
+        if elements['track_menu_scroll_track'] then
+            local track_h = visible_count * row_h
+            local thumb_h = math.max(18, track_h * track_menu_max_visible / item_count)
+            local max_first = math.max(1, item_count - track_menu_max_visible + 1)
+            local thumb_y = list_top + (track_h - thumb_h) * (state.track_menu_first - 1) / math.max(1, max_first - 1)
+
+            lo = add_layout('track_menu_scroll_track')
+            lo.geometry = {x = menu_x + menu_w - 5, y = list_top, an = 7, w = 2, h = track_h}
+            lo.style = osc_styles.TrackMenuDivider
+            lo.layer = 81
+
+            lo = add_layout('track_menu_scroll_thumb')
+            lo.geometry = {x = menu_x + menu_w - 5, y = thumb_y, an = 7, w = 2, h = thumb_h}
+            lo.style = osc_styles.TrackMenuScrollThumb
+            lo.layer = 82
+        end
 
         local row = 0
         local last = math.min(item_count, state.track_menu_first + track_menu_max_visible - 1)
         for item_index = state.track_menu_first, last do
+            local row_top = list_top + row * row_h
             local row_name = 'track_menu_item_' .. item_index
+            local element = elements[row_name]
+
+            local function add_row_box(name, style, alpha)
+                if not elements[name] then return end
+                lo = add_layout(name)
+                lo.geometry = {x = menu_x + 6, y = row_top + 1, an = 7, w = menu_w - 14, h = row_h - 2}
+                lo.style = style
+                lo.layer = 81
+                lo.alpha[1] = alpha
+                lo.box.radius = 1
+            end
+            add_row_box('track_menu_selbg_' .. item_index, osc_styles.TrackMenuRowSelected, 206)
+            add_row_box('track_menu_hover_' .. item_index, osc_styles.TrackMenuRowHover, 232)
+
             lo = add_layout(row_name)
             lo.geometry = {
-                x = menu_x + 10,
-                y = menu_y + header_height + row * track_menu_row_height,
-                an = 7,
-                w = track_menu_width - 20,
-                h = track_menu_row_height,
+                x = menu_x + 14,
+                y = row_top + row_h / 2,
+                an = 4,
+                w = menu_w - 28,
+                h = row_h,
             }
-            lo.style = elements[row_name].track_menu_selected and
-                osc_styles.TrackMenuItemSelected or osc_styles.TrackMenuItem
+            if element.track_menu_upcoming then
+                lo.style = osc_styles.TrackMenuItemMuted
+            elseif element.track_menu_selected then
+                lo.style = osc_styles.TrackMenuItemSelected
+            elseif element.track_menu_watched then
+                lo.style = osc_styles.TrackMenuItemWatched
+            else
+                lo.style = osc_styles.TrackMenuItem
+            end
             lo.layer = 82
-            lo.button.maxchars = 43
+            -- Episode rows are cut to length when they are made, because
+            -- they contain icon tags.
+            -- Rows are cut to length when they are made (they contain tags).
+            lo.button.maxchars = nil
             row = row + 1
+        end
+
+        if footer_height > 0 then
+            local footer_top = list_top + list_rows * row_h + 6
+            local centre_y = footer_top + footer_height / 2
+            local right = menu_x + menu_w - 14
+
+            lo = add_layout('track_menu_footer_line')
+            lo.geometry = {x = menu_x + 10, y = footer_top, an = 7, w = menu_w - 20, h = 1}
+            lo.style = osc_styles.TrackMenuDivider
+            lo.layer = 81
+
+            lo = add_layout('track_menu_delay_label')
+            lo.geometry = {x = menu_x + 14, y = centre_y, an = 4, w = 80, h = 28}
+            lo.style = osc_styles.TrackMenuDetail
+            lo.layer = 82
+
+            local controls = {
+                {'plus', right - 15, 30},
+                {'value', right - 30 - 6 - 45, 90},
+                {'minus', right - 30 - 6 - 90 - 6 - 15, 30},
+            }
+            for _, control in ipairs(controls) do
+                local name, cx, w = control[1], control[2], control[3]
+                if elements['track_menu_delay_' .. name .. '_bg'] then
+                    lo = add_layout('track_menu_delay_' .. name .. '_bg')
+                    lo.geometry = {x = cx, y = centre_y, an = 5, w = w, h = 26}
+                    lo.style = osc_styles.StatusButtonBorder
+                    lo.layer = 81
+                    lo.alpha[1] = 255
+                    lo.alpha[3] = 136
+                    lo.box.radius = 1
+                end
+                lo = add_layout('track_menu_delay_' .. name)
+                lo.geometry = {x = cx, y = centre_y, an = 5, w = w, h = 26}
+                lo.style = osc_styles.TrackMenuItem
+                lo.layer = 82
+            end
         end
     end
 
     if state.segment_feedback_prompt and elements['segment_feedback_bg'] then
-        local prompt_width = math.min(540, osc_param.playresx - 40)
-        local prompt_height = 104
-        local prompt_x = refX - prompt_width / 2
-        local prompt_y = math.max(30, refY - 255)
-        local button_count = elements['segment_feedback_unsure'] and 3 or 2
-        local button_width = math.min(160, (prompt_width - 56) / button_count)
-        local button_gap = 8
-        local buttons_width = button_width * button_count + button_gap * (button_count - 1)
-        local button_x = refX - buttons_width / 2 + button_width / 2
-
-        lo = add_layout('segment_feedback_bg')
-        lo.geometry = {x = prompt_x, y = prompt_y, an = 7, w = prompt_width, h = prompt_height}
-        lo.style = osc_styles.SegmentFeedbackBg
-        lo.layer = 90
-        lo.alpha[1] = 18
-        lo.alpha[3] = 42
-        lo.box.radius = 8
-
-        lo = add_layout('segment_feedback_title')
-        lo.geometry = {x = refX, y = prompt_y + 28, an = 5, w = prompt_width - 24, h = 28}
-        lo.style = osc_styles.SegmentFeedbackTitle
-        lo.layer = 91
-
-        lo = add_layout('segment_feedback_yes')
-        lo.geometry = {x = button_x, y = prompt_y + 76, an = 5, w = button_width, h = 32}
-        lo.style = osc_styles.SegmentFeedbackAction
-        lo.layer = 92
-
-        lo = add_layout('segment_feedback_no')
-        lo.geometry = {x = button_x + button_width + button_gap, y = prompt_y + 76, an = 5, w = button_width, h = 32}
-        lo.style = osc_styles.SegmentFeedbackAction
-        lo.layer = 92
-
-        if elements['segment_feedback_unsure'] then
-            lo = add_layout('segment_feedback_unsure')
-            lo.geometry = {x = button_x + (button_width + button_gap) * 2, y = prompt_y + 76, an = 5, w = button_width, h = 32}
-            lo.style = osc_styles.SegmentFeedbackMuted
+        local automatic = elements['segment_feedback_kicker'] ~= nil
+        local function add_button(name, cx, cy, w, primary, muted)
+            lo = add_layout(name .. '_bg')
+            lo.geometry = {x = cx, y = cy, an = 5, w = w, h = 32}
+            if primary then
+                lo.style = osc_styles.StatusButtonOn
+                lo.alpha[1] = 0
+            else
+                lo.style = osc_styles.StatusButtonBorder
+                lo.alpha[1] = 255
+                lo.alpha[3] = 136
+            end
+            lo.layer = 91
+            lo.box.radius = 1
+            lo = add_layout(name)
+            lo.geometry = {x = cx, y = cy, an = 5, w = w, h = 32}
+            lo.style = muted and osc_styles.CardButtonMuted or osc_styles.CardButton
             lo.layer = 92
+        end
+
+        if automatic then
+            -- Card at the bottom right, above the seekbar.
+            local card_w = math.min(380, osc_param.playresx - 40)
+            local card_h = 128
+            local card_x = osc_param.playresx - card_w - 24
+            local card_y = refY - 124 - card_h
+            local inner_x = card_x + 18
+            state.segment_feedback_card_w = card_w
+
+            lo = add_layout('segment_feedback_bg')
+            lo.geometry = {x = card_x, y = card_y, an = 7, w = card_w, h = card_h}
+            lo.style = osc_styles.SegmentFeedbackBg
+            lo.layer = 90
+            lo.alpha[1] = 10
+            lo.alpha[3] = 42
+            lo.box.radius = 2
+
+            lo = add_layout('segment_feedback_kicker')
+            lo.geometry = {x = inner_x, y = card_y + 24, an = 4, w = card_w - 36, h = 20}
+            lo.style = osc_styles.CardKicker
+            lo.layer = 91
+
+            lo = add_layout('segment_feedback_title')
+            lo.geometry = {x = inner_x, y = card_y + 50, an = 4, w = card_w - 36, h = 26}
+            lo.style = osc_styles.CardTitle
+            lo.layer = 91
+            lo.button.maxchars = 34
+
+            local button_y = card_y + card_h - 32
+            add_button('segment_feedback_yes', inner_x + 55, button_y, 110, true)
+            add_button('segment_feedback_no', inner_x + 110 + 10 + 65, button_y, 130, false, true)
+
+            lo = add_layout('segment_feedback_progress')
+            lo.geometry = {x = card_x, y = card_y + card_h - 3, an = 7, w = card_w, h = 3}
+            lo.style = osc_styles.CardProgress
+            lo.layer = 93
+        else
+            local prompt_width = math.min(540, osc_param.playresx - 40)
+            local prompt_height = 112
+            local prompt_x = refX - prompt_width / 2
+            local prompt_y = math.max(30, refY - 255)
+            local button_count = elements['segment_feedback_unsure'] and 3 or 2
+            local button_width = math.min(140, (prompt_width - 56) / button_count)
+            local button_gap = 10
+            local buttons_width = button_width * button_count + button_gap * (button_count - 1)
+            local button_x = refX - buttons_width / 2 + button_width / 2
+
+            lo = add_layout('segment_feedback_bg')
+            lo.geometry = {x = prompt_x, y = prompt_y, an = 7, w = prompt_width, h = prompt_height}
+            lo.style = osc_styles.SegmentFeedbackBg
+            lo.layer = 90
+            lo.alpha[1] = 10
+            lo.alpha[3] = 42
+            lo.box.radius = 2
+
+            lo = add_layout('segment_feedback_title')
+            lo.geometry = {x = refX, y = prompt_y + 30, an = 5, w = prompt_width - 24, h = 28}
+            lo.style = osc_styles.SegmentFeedbackTitle
+            lo.layer = 91
+
+            local button_y = prompt_y + prompt_height - 32
+            add_button('segment_feedback_yes', button_x, button_y, button_width, true)
+            add_button('segment_feedback_no', button_x + button_width + button_gap, button_y, button_width, false)
+            if elements['segment_feedback_unsure'] then
+                add_button('segment_feedback_unsure', button_x + (button_width + button_gap) * 2,
+                    button_y, button_width, false, true)
+            end
         end
     end
 
@@ -2019,14 +2925,36 @@ layouts = function ()
     lo.geometry = {x = osc_geo.w - 87, y = refY - 40, an = 5, w = 24, h = 24}
     lo.style = osc_styles.Ctrl3
     lo.visible = (osc_param.playresx >= 600)
+
+    lo = add_layout('episode_list')
+    lo.geometry = {x = osc_geo.w - 137, y = refY - 40, an = 5, w = 24, h = 24}
+    lo.style = osc_styles.Ctrl3 .. (state.track_menu_type == 'episodes' and osc_styles.ControlActive or '')
+    lo.visible = (osc_param.playresx >= 600)
     
-    geo = { x = 25, y = refY - 132, an = 1, w = osc_geo.w - 50, h = 48 }
+    -- With the file name line, the title lines move up.
+    local file_line = elements['title_file'] and elements['title_file'].has_line
+    local title_y = file_line and (refY - 134) or (refY - 124)
+    if file_line then
+        lo = add_layout('title_file')
+        lo.geometry = { x = 25, y = refY - 113, an = 1, w = osc_geo.w - 50, h = 18 }
+        lo.style = osc_styles.TitleFile
+        lo.alpha[3] = 0
+        lo.button.maxchars = (osc_geo.w - 50) / 6.5
+    end
+
+    geo = { x = 25, y = title_y, an = 1, w = osc_geo.w - 50, h = 40 }
     lo = add_layout('title')
     lo.geometry = geo
     lo.style = string.format('%s{\\clip(%f,%f,%f,%f)}', osc_styles.Title,
 								geo.x, geo.y - geo.h, geo.x + geo.w , geo.y + 5)
 	lo.alpha[3] = 0
-    lo.button.maxchars = geo.w / 23
+    lo.button.maxchars = geo.w / 18
+
+    lo = add_layout('title_show')
+    lo.geometry = { x = 25, y = title_y - 38, an = 1, w = osc_geo.w - 50, h = 22 }
+    lo.style = osc_styles.TitleShow
+    lo.alpha[3] = 0
+    lo.button.maxchars = geo.w / 11
 end
 
 -- Validate string type user options
@@ -2252,23 +3180,7 @@ function osc_init()
     ne.visible = (osc_param.playresx >= 540)
     ne.content = icons.volume
     ne.tooltip_style = osc_styles.Tooltip
-    ne.tooltipF = function ()
-		local msg = texts.off
-        if not (get_track('audio') == 0) then
-            msg = (texts.audio .. ' [' .. get_track('audio') .. ' ∕ ' .. #tracks_osc.audio .. '] ')
-            local prop = mp.get_property('current-tracks/audio/title') --('current-tracks/audio/lang')
-            if not prop then
-				prop = texts.na
-			end
-			msg = msg .. '[' .. prop .. ']'
-			prop = mp.get_property('current-tracks/audio/lang') --('current-tracks/audio/title')
-			if prop then
-				msg = msg .. ' ' .. prop
-			end
-			return msg
-        end
-        return msg
-    end
+    ne.tooltipF = function () return current_track_tooltip('audio') end
     ne.eventresponder['mbtn_left_up'] =
         function () open_track_menu('audio') end
     ne.eventresponder['mbtn_right_up'] =
@@ -2276,36 +3188,6 @@ function osc_init()
     ne.eventresponder['enter'] =
         function () open_track_menu('audio') end
 
-    ne = new_element('sub_delay_label', 'button')
-    ne.content = 'SUB'
-    ne.enabled = false
-
-    --sub_delay_minus
-    ne = new_element('sub_delay_minus', 'button')
-    ne.content = '−100 ms'
-    ne.visible = true
-    ne.tooltip_style = osc_styles.Tooltip
-    ne.tooltipF = function () return 'Decrease subtitle delay by 100 ms' end
-    ne.eventresponder['mbtn_left_up'] =
-        function () adjust_sub_delay(-0.1) end
-    ne.eventresponder['mbtn_right_up'] =
-        function () adjust_sub_delay(0.1) end
-    ne.eventresponder['enter'] =
-        function () adjust_sub_delay(-0.1) end
-
-    --sub_delay_plus
-    ne = new_element('sub_delay_plus', 'button')
-    ne.content = '+100 ms'
-    ne.visible = true
-    ne.tooltip_style = osc_styles.Tooltip
-    ne.tooltipF = function () return 'Increase subtitle delay by 100 ms' end
-    ne.eventresponder['mbtn_left_up'] =
-        function () adjust_sub_delay(0.1) end
-    ne.eventresponder['mbtn_right_up'] =
-        function () adjust_sub_delay(-0.1) end
-    ne.eventresponder['enter'] =
-        function () adjust_sub_delay(0.1) end
-                
     --cy_sub
     ne = new_element('cy_sub', 'button')
     ne.enabled = (#tracks_osc.sub > 0)
@@ -2313,23 +3195,7 @@ function osc_init()
     ne.visible = (osc_param.playresx >= 600)
     ne.content = icons.sub
     ne.tooltip_style = osc_styles.Tooltip
-    ne.tooltipF = function ()
-		local msg = texts.off
-        if not (get_track('sub') == 0) then
-            msg = (texts.subtitle .. ' [' .. get_track('sub') .. ' ∕ ' .. #tracks_osc.sub .. '] ')
-            local prop = mp.get_property('current-tracks/sub/lang')
-            if not prop then
-				prop = texts.na
-			end
-			msg = msg .. '[' .. prop .. ']'
-			prop = mp.get_property('current-tracks/sub/title')
-			if prop then
-				msg = msg .. ' ' .. prop
-			end
-			return msg
-        end
-        return msg
-    end
+    ne.tooltipF = function () return current_track_tooltip('sub') end
     ne.eventresponder['mbtn_left_up'] =
         function () open_track_menu('sub') end
     ne.eventresponder['mbtn_right_up'] =
@@ -2339,8 +3205,15 @@ function osc_init()
 
     if state.track_menu_type then
         local menu_type = state.track_menu_type
-        local menu_items = build_track_menu_items(menu_type)
-        if #menu_items <= 1 and #(tracks_osc[menu_type] or {}) == 0 then
+        local model = menu_type == 'episodes' and episode_menu_model() or nil
+        local menu_items = model and model.items or build_track_menu_items(menu_type)
+        local menu_empty
+        if model then
+            menu_empty = #menu_items == 0
+        else
+            menu_empty = #menu_items <= 1 and #(tracks_osc[menu_type] or {}) == 0
+        end
+        if menu_empty then
             close_track_menu()
         else
             local max_first = math.max(1, #menu_items - track_menu_max_visible + 1)
@@ -2354,22 +3227,156 @@ function osc_init()
             ne.eventresponder['wheel_down_press'] = function () scroll_track_menu(1) end
 
             ne = new_element('track_menu_title', 'button')
-            local title = menu_type == 'audio' and 'AUDIO TRACKS' or 'SUBTITLES'
-            if #menu_items > track_menu_max_visible then
-                title = string.format('%s   %d-%d of %d', title, state.track_menu_first, last, #menu_items)
+            if menu_type == 'audio' then
+                ne.content = 'AUDIO TRACKS'
+            elseif model then
+                ne.content = model.title
+            else
+                ne.content = 'SUBTITLES'
             end
-            ne.content = title
-            ne.enabled = false
+            -- Not a control: a click on the title does nothing.
+            ne.eventresponder['mbtn_left_up'] = function () end
+
+            if model and model.detail then
+                ne = new_element('track_menu_title_detail', 'button')
+                ne.content = model.detail
+                ne.eventresponder['mbtn_left_up'] = function () end
+            end
+
+            -- A scrollbar when the list is longer than the menu.
+            if #menu_items > track_menu_max_visible then
+                new_element('track_menu_scroll_track', 'box')
+                new_element('track_menu_scroll_thumb', 'box')
+            end
+
+            -- Season tabs.
+            if model and model.tabs then
+                local avail, arrows = episode_tab_space(model.seasons)
+                local first = limit_range(1, episode_tab_max_first(model.seasons), state.episode_tab_first or 1)
+                local last_tab = episode_tab_range(model.seasons, first, avail)
+                state.episode_tab_first = first
+
+                new_element('track_menu_tabbase', 'box')
+                local function scroll_tabs(element, delta)
+                    element.eventresponder['wheel_up_press'] = function () scroll_episode_tabs(-delta) end
+                    element.eventresponder['wheel_down_press'] = function () scroll_episode_tabs(delta) end
+                end
+                for index = first, last_tab do
+                    local season = model.seasons[index]
+                    local hover = new_element('track_menu_tabhover_' .. index, 'box')
+                    hover.hover_only = true
+                    local tab = new_element('track_menu_tab_' .. index, 'button')
+                    tab.content = season.label
+                    tab.season_tab_active = season.key == model.open_season
+                    tab.season_tab_current = season.key == model.current_season
+                    tab.season_tab_watched = season.aired > 0 and season.watched == season.aired
+                    tab.eventresponder['mbtn_left_up'] = function ()
+                        select_episode_menu_season(season.key)
+                    end
+                    scroll_tabs(tab, 1)
+                    if tab.season_tab_active then
+                        new_element('track_menu_tabline', 'box')
+                    end
+                end
+                if arrows then
+                    ne = new_element('track_menu_tab_prev', 'button')
+                    ne.content = icons.caret_left
+                    ne.enabled = first > 1
+                    ne.eventresponder['mbtn_left_up'] = function () scroll_episode_tabs(-1) end
+                    scroll_tabs(ne, 1)
+                    ne = new_element('track_menu_tab_next', 'button')
+                    ne.content = icons.caret_right
+                    ne.enabled = last_tab < #model.seasons
+                    ne.eventresponder['mbtn_left_up'] = function () scroll_episode_tabs(1) end
+                    scroll_tabs(ne, 1)
+                end
+            end
+
+            -- Subtitle delay row at the bottom of the subtitle menu.
+            if menu_type == 'sub' then
+                new_element('track_menu_footer_line', 'box')
+                ne = new_element('track_menu_delay_label', 'button')
+                ne.content = 'DELAY'
+                ne.eventresponder['mbtn_left_up'] = function () end
+                for _, spec in ipairs({{'minus', '−', -0.1}, {'plus', '+', 0.1}}) do
+                    new_element('track_menu_delay_' .. spec[1] .. '_bg', 'box')
+                    ne = new_element('track_menu_delay_' .. spec[1], 'button')
+                    ne.content = spec[2]
+                    ne.hover_style = osc_styles.ControlHover
+                    ne.tooltip_style = osc_styles.Tooltip
+                    ne.tooltipF = spec[3] < 0 and 'Subtitles 100 ms earlier' or 'Subtitles 100 ms later'
+                    local delta = spec[3]
+                    ne.eventresponder['mbtn_left_up'] = function () adjust_sub_delay(delta) end
+                end
+                ne = new_element('track_menu_delay_value', 'button')
+                ne.content = function ()
+                    local delay = mp.get_property_number('sub-delay', 0) * 1000
+                    if math.abs(delay) < 0.5 then return '0 ms' end
+                    return string.format('%+.0f ms', delay)
+                end
+                ne.hover_style = osc_styles.ControlHover
+                ne.tooltip_style = osc_styles.Tooltip
+                ne.tooltipF = 'Reset to 0 ms'
+                ne.eventresponder['mbtn_left_up'] = function ()
+                    mp.set_property_number('sub-delay', 0)
+                    show_message('Subtitle delay: 0 ms')
+                end
+            end
+
+            -- An icon from the icon font, then the menu font again.
+            local function menu_icon(glyph, size, text_size)
+                return string.format('{\\fnmaterial-design-iconic-font\\fs%d}%s{\\fn%s\\fs%d}   ',
+                    size, glyph, user_opts.font, text_size)
+            end
 
             for item_index = state.track_menu_first, last do
                 local item = menu_items[item_index]
                 local row_name = 'track_menu_item_' .. item_index
+
+                -- Background boxes: one shows on hover, one marks the current row.
+                local hover = new_element('track_menu_hover_' .. item_index, 'box')
+                hover.hover_only = true
+                hover.hover_focus = state.track_menu_keyboard and item_index == state.track_menu_focus
+                if item.selected then
+                    new_element('track_menu_selbg_' .. item_index, 'box')
+                end
+
                 local row = new_element(row_name, 'button')
                 row.track_menu_item = true
-                row.track_menu_selected = item.selected
-                row.content = (item.selected and '●  ' or '○  ') .. item.label
-                row.eventresponder['mbtn_left_up'] = function ()
-                    select_track_menu_item(menu_type, item.value)
+                if model then
+                    row.track_menu_selected = item.selected
+                    row.track_menu_watched = item.watched
+                    row.track_menu_upcoming = item.upcoming
+                    local glyph = icons.circle
+                    if item.selected then
+                        glyph = icons.circle_dot
+                    elseif item.watched then
+                        glyph = icons.check
+                    end
+                    local text = menu_icon(glyph, 15, 17) .. item.label
+                    if item.progress then
+                        text = text .. string.format('{\\1c&H356BFF&}   %d%%', item.progress)
+                    elseif item.note then
+                        text = text .. '   ·   ' .. item.note
+                    end
+                    row.content = text
+                    if item.upcoming then
+                        row.eventresponder['mbtn_left_up'] = function ()
+                            show_message((item.note or 'Not aired yet') .. '.')
+                        end
+                    else
+                        row.eventresponder['mbtn_left_up'] = function ()
+                            select_track_menu_item(menu_type, item.value)
+                        end
+                    end
+                else
+                    row.track_menu_selected = item.selected
+                    row.content = menu_icon(item.selected and icons.circle_dot or icons.circle, 15, 17)
+                        .. item.label
+                        .. (item.tags and ('   ' .. osc_styles.TrackTag .. item.tags) or '')
+                    row.eventresponder['mbtn_left_up'] = function ()
+                        select_track_menu_item(menu_type, item.value)
+                    end
                 end
             end
         end
@@ -2446,6 +3453,18 @@ function osc_init()
     ne.eventresponder['mbtn_left_up'] =
         function () mp.commandv('cycle', 'fullscreen') end
 
+    --episode_list
+    ne = new_element('episode_list', 'button')
+    ne.content = icons.episodes
+    ne.visible = (osc_param.playresx >= 600)
+    ne.enabled = #build_episode_menu_items() > 0
+    ne.tooltip_style = osc_styles.Tooltip
+    ne.tooltipF = function () return 'Episodes' end
+    ne.eventresponder['mbtn_left_up'] =
+        function () open_track_menu('episodes') end
+    ne.eventresponder['enter'] =
+        function () open_track_menu('episodes') end
+
     --tog_info
     ne = new_element('tog_info', 'button')
     ne.content = icons.info
@@ -2456,6 +3475,13 @@ function osc_init()
     -- title
     ne = new_element('title', 'button')
     ne.content = function ()
+        if not state.forced_title then
+            local index = current_episode_index()
+            if index then
+                local label = episode_entry_label(streamee_episode_list.episodes[index])
+                if label ~= '' then return label end
+            end
+        end
         local title = state.forced_title or
                       mp.command_native({"expand-text", user_opts.title})
         if state.paused then
@@ -2467,6 +3493,30 @@ function osc_init()
     end
     ne.visible = osc_param.playresy >= 320 and user_opts.showtitle
     
+    -- The full file name (media title), small, under the episode title. It
+    -- shows only when the title line shows the episode in place of it.
+    ne = new_element('title_file', 'button')
+    ne.has_line = current_episode_index() ~= nil
+    ne.content = function ()
+        if state.forced_title then return ' ' end
+        local file = mp.command_native({"expand-text", user_opts.title}) or ''
+        file = file:gsub('\\n', ' '):gsub('\\$', ''):gsub('{', '\\{')
+        return file ~= '' and file or ' '
+    end
+    ne.visible = ne.has_line and osc_param.playresy >= 320 and user_opts.showtitle
+
+    -- The show name, small, above the episode title.
+    ne = new_element('title_show', 'button')
+    ne.content = function ()
+        local data = streamee_episode_list
+        if type(data) == 'table' and type(data.title) == 'string' and data.title ~= '' and
+            current_episode_index() and not state.forced_title then
+            return track_menu_safe_text(data.title):upper()
+        end
+        return ' '
+    end
+    ne.visible = osc_param.playresy >= 320 and user_opts.showtitle
+
     --seekbar
     ne = new_element('seekbar', 'slider')
 
@@ -2534,11 +3584,18 @@ function osc_init()
             local start_sec = math.max(0, segment.start_sec)
             local end_sec = math.min(duration, segment.end_sec)
             if end_sec > start_sec then
+                local colours = {
+                    intro = {osc_styles.SeekbarIntro, osc_styles.SeekbarIntroDim},
+                    recap = {osc_styles.SeekbarRecap, osc_styles.SeekbarRecapDim},
+                    outro = {osc_styles.SeekbarOutro, osc_styles.SeekbarOutroDim},
+                }
+                local colour = colours[segment.kind] or
+                    {osc_styles.SeekbarChapterSpecial, osc_styles.SeekbarChapterSpecialDim}
                 table.insert(segments, {
                     start = start_sec / duration * 100,
                     finish = end_sec / duration * 100,
-                    played_style = osc_styles.SeekbarChapterSpecial,
-                    unplayed_style = osc_styles.SeekbarChapterSpecialDim,
+                    played_style = colour[1],
+                    unplayed_style = colour[2],
                 })
             end
         end
@@ -2680,57 +3737,74 @@ function osc_init()
     ne.eventresponder["wheel_down_press"] =
         function () mp.commandv("osd-auto", "add", "volume", -5) end
     
-    -- tc_left (current pos)
+    -- tc_left: position and duration
     ne = new_element('tc_left', 'button')
     ne.content = function ()
-	if (state.fulltime) then
-		return (mp.get_property_osd('playback-time/full'))
-	else
-		return (mp.get_property_osd('playback-time'))
-	end
+        local full = state.fulltime
+        local position = mp.get_property_osd(full and 'playback-time/full' or 'playback-time') or '--:--'
+        if mp.get_property_number('duration', 0) > 0 then
+            return position .. '  /  ' .. mp.get_property_osd(full and 'duration/full' or 'duration')
+        end
+        return position
     end
     ne.eventresponder["mbtn_left_up"] = function ()
         state.fulltime = not state.fulltime
         request_init()
     end
-    -- tc_right (total/remaining time)
+    -- tc_right: the clock time when the video ends, or the time left
     ne = new_element('tc_right', 'button')
     ne.content = function ()
-        if (mp.get_property_number('duration', 0) <= 0) then return '--:--:--' end
-        if (state.rightTC_trem) then
-		if (state.fulltime) then
-			return (mp.get_property_osd('duration/full'))
-		else
-			return (mp.get_property_osd('duration'))
-		end
-        else
-		if (state.fulltime) then
-			return (mp.get_property_osd('playtime-remaining/full'))
-		else
-			return ('-'..mp.get_property_osd('playtime-remaining'))
-		end
-			
+        if (mp.get_property_number('duration', 0) <= 0) then return ' ' end
+        if state.rightTC_trem then
+            return '-' .. mp.get_property_osd('playtime-remaining')
         end
+        local remaining = mp.get_property_number('playtime-remaining', 0)
+        return 'Ends ' .. os.date('%H:%M', os.time() + math.floor(remaining + 0.5))
     end
     ne.eventresponder['mbtn_left_up'] =
         function () state.rightTC_trem = not state.rightTC_trem end
 
     if state.segment_feedback_prompt then
+        local automatic = state.segment_feedback_prompt.automatic
         new_element('segment_feedback_bg', 'box')
+
+        -- An automatic prompt is an 'Up Next' / 'Skipping intro' card with
+        -- a countdown bar. A question is a card with answer buttons.
+        if automatic then
+            ne = new_element('segment_feedback_kicker', 'button')
+            ne.content = function ()
+                local prompt = state.segment_feedback_prompt
+                if not prompt then return '' end
+                local remaining = math.max(
+                    1,
+                    math.ceil(prompt.countdown_seconds - (mp.get_time() - prompt.shown_at))
+                )
+                local label = prompt.kind == 'intro' and 'SKIPPING INTRO' or 'UP NEXT'
+                return label .. '  ·  ' .. remaining .. ' s'
+            end
+            ne.styledown = false
+
+            ne = new_element('segment_feedback_progress', 'button')
+            ne.content = function ()
+                local prompt = state.segment_feedback_prompt
+                local w = state.segment_feedback_card_w or 0
+                if not prompt or w <= 0 then return '' end
+                local left = 1 - (mp.get_time() - prompt.shown_at) / prompt.countdown_seconds
+                local bar = math.max(0, math.min(1, left)) * w
+                return string.format('{\\p1}m 0 0 l %.1f 0 %.1f 3 0 3{\\p0}', bar, bar)
+            end
+            ne.styledown = false
+        end
 
         ne = new_element('segment_feedback_title', 'button')
         ne.content = function ()
             local prompt = state.segment_feedback_prompt
             if not prompt then return '' end
             if prompt.automatic then
-                local remaining = math.max(
-                    1,
-                    math.ceil(prompt.countdown_seconds - (mp.get_time() - prompt.shown_at))
-                )
-                if prompt.kind == 'intro' then
-                    return 'Learned intro  ·  skipping in ' .. remaining .. 's  ·  ' .. prompt.source
+                if prompt.kind == 'outro' then
+                    return adjacent_episode_label(1) or 'Next episode'
                 end
-                return 'Learned outro  ·  next episode in ' .. remaining .. 's  ·  ' .. prompt.source
+                return 'Learned intro  ·  ' .. prompt.source
             end
             if prompt.kind == 'intro' then
                 return 'Is this the intro?  ·  ' .. prompt.source
@@ -2739,31 +3813,63 @@ function osc_init()
         end
         ne.styledown = false
 
+        new_element('segment_feedback_yes_bg', 'box')
         ne = new_element('segment_feedback_yes', 'button')
         ne.content = function ()
             local prompt = state.segment_feedback_prompt
             if prompt and prompt.automatic then
-                return prompt.kind == 'intro' and '[ Skip now ]' or '[ Next now ]'
+                return prompt.kind == 'intro' and 'Skip now' or 'Play now'
             end
-            return prompt and prompt.kind == 'intro' and '[ Yes, skip ]' or '[ Yes, next ]'
+            return prompt and prompt.kind == 'intro' and 'Yes, skip' or 'Yes, next'
         end
         ne.eventresponder['mbtn_left_up'] =
             function () respond_to_segment_feedback('yes', 'user-response') end
 
+        new_element('segment_feedback_no_bg', 'box')
         ne = new_element('segment_feedback_no', 'button')
         ne.content = function ()
             local prompt = state.segment_feedback_prompt
-            return prompt and prompt.automatic and '[ Keep watching ]' or '[ No ]'
+            return prompt and prompt.automatic and 'Keep watching' or 'No'
         end
+        ne.hover_style = osc_styles.ControlHover
         ne.eventresponder['mbtn_left_up'] =
             function () respond_to_segment_feedback('no', 'user-response') end
 
-        if not state.segment_feedback_prompt.automatic then
+        if not automatic then
+            new_element('segment_feedback_unsure_bg', 'box')
             ne = new_element('segment_feedback_unsure', 'button')
-            ne.content = '[ Not sure ]'
+            ne.content = 'Not sure'
+            ne.hover_style = osc_styles.ControlHover
             ne.eventresponder['mbtn_left_up'] =
                 function () respond_to_segment_feedback('not-sure', 'user-response') end
         end
+    end
+
+    -- Hover colour and tooltips for the control buttons.
+    for _, name in ipairs({'pl_prev', 'playpause', 'pl_next', 'cy_audio', 'cy_sub',
+                           'episode_list', 'tog_info', 'tog_fs', 'vol_ctrl',
+                           'tc_left', 'tc_right'}) do
+        if elements[name] then
+            elements[name].hover_style = osc_styles.ControlHover
+            elements[name].tooltip_style = osc_styles.Tooltip
+        end
+    end
+    elements['playpause'].tooltipF = function ()
+        return state.paused and 'Play' or 'Pause'
+    end
+    elements['pl_next'].tooltipF = function ()
+        local label = adjacent_episode_label(1)
+        if label then return 'Next: ' .. label end
+        return (pl_count > 1) and 'Next file' or 'Next episode'
+    end
+    elements['pl_prev'].tooltipF = function ()
+        local label = adjacent_episode_label(-1)
+        if label then return 'Previous: ' .. label end
+        return (pl_count > 1) and 'Previous file' or 'Previous episode'
+    end
+    elements['tog_info'].tooltipF = 'Statistics'
+    elements['tog_fs'].tooltipF = function ()
+        return state.fullscreen and 'Exit fullscreen' or 'Fullscreen'
     end
 
     -- load layout
@@ -3115,8 +4221,19 @@ function render()
     -- actual rendering
     local ass = assdraw.ass_new()
 
-    -- Messages
-    render_message(ass)
+    -- Messages and status panels
+    local message_shown = render_message(ass)
+    render_status_panels(ass, message_shown)
+
+    -- Countdowns and status panels need a redraw several times a second.
+    if (state.segment_feedback_prompt and state.segment_feedback_prompt.automatic) or
+        state.buffering or (state.volume_panel_until or 0) > now then
+        if not state.animation_timer then
+            state.animation_timer = mp.add_timeout(0.1, request_tick)
+        end
+        state.animation_timer:kill()
+        state.animation_timer:resume()
+    end
 
     -- actual OSC
     if state.osc_visible then
@@ -3155,7 +4272,8 @@ function process_event(source, what)
             local element = elements[n]
             if mouse_hit(element) and
                 (element.name:match('^track_menu_') or
-                 element.name == 'cy_audio' or element.name == 'cy_sub') then
+                 element.name == 'cy_audio' or element.name == 'cy_sub' or
+                 element.name == 'episode_list') then
                 inside_track_menu = true
                 break
             end
@@ -3406,8 +4524,36 @@ local function update_detected_segments(_, segments)
     request_init()
 end
 
+-- Volume panel: shows for 1.5 s when the volume or mute changes. Changes
+-- in the first seconds of a file (restored settings) do not show it.
+state.volume_quiet_until = mp.get_time() + 3
+local function on_volume_change()
+    local now = mp.get_time()
+    if now < (state.volume_quiet_until or 0) then return end
+    state.volume_panel_until = now + 1.5
+    request_tick()
+end
+mp.observe_property('volume', 'number', on_volume_change)
+mp.observe_property('mute', 'bool', on_volume_change)
+
+mp.observe_property('paused-for-cache', 'bool', function (_, value)
+    state.buffering = value == true
+    request_tick()
+end)
+mp.observe_property('cache-buffering-state', 'number', function (_, value)
+    state.buffering_percent = value
+    if state.buffering then request_tick() end
+end)
+
 local function on_start_file()
+    state.volume_quiet_until = mp.get_time() + 3
     state.detected_segments = {}
+    -- The app sends the new current episode after a different file loads.
+    -- Until then, no row is marked as current, and the old episode can be
+    -- selected again.
+    if streamee_episode_list and mp.get_property('path') ~= streamee_episode_list_path then
+        streamee_episode_list.current = nil
+    end
     request_init()
 end
 
@@ -3417,6 +4563,14 @@ mp.observe_property('track-list', nil, request_init)
 mp.observe_property('playlist', nil, request_init)
 mp.observe_property('user-data/streamee-smart-next-available', 'bool', request_init)
 mp.observe_property('user-data/streamee-detected-segments', 'native', update_detected_segments)
+mp.observe_property('user-data/streamee-episode-list', 'native', function(_, value)
+    if type(value) == 'string' then
+        value = value ~= '' and utils.parse_json(value) or nil
+    end
+    streamee_episode_list = type(value) == 'table' and value or nil
+    streamee_episode_list_path = mp.get_property('path')
+    request_init()
+end)
 mp.observe_property("chapter-list", "native", function(_, list)
     list = list or {}  -- safety, shouldn't return nil
     table.sort(list, function(a, b) return a.time < b.time end)

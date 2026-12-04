@@ -1,9 +1,11 @@
-import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import { FiHeart, FiEye, FiEyeOff, FiFilm, FiTv, FiSearch, FiRefreshCw, FiArrowUp, FiUser, FiList } from 'react-icons/fi';
 import { useStore, MetaPreview } from '../../store';
 import XrelQualityBadge from '../../components/XrelQualityBadge';
 import RatingBadge from '../../components/RatingBadge';
-import { getTmdbRating, isTmdbRatingInRange } from '../../services/rating-policy';
+import { getTmdbRating, isImdbRatingInRange, isRatingRangeActive, isTmdbRatingInRange } from '../../services/rating-policy';
+import { getImdbDatasetSnapshot, initializeImdbDataset, subscribeImdbDataset } from '../../services/imdb-dataset';
+import { attachLocalImdbRatings } from '../../services/imdb-ratings';
 import { getContinueWatchingProgress } from '../../services/progress';
 import {
   getTmdbSearch,
@@ -16,6 +18,7 @@ import {
   TMDB_GENRES
 } from '../../services/tmdb';
 import { isTmdbSearchQueryReady } from '../../services/tmdb-request-policy';
+import { convertGenreForFilter, getGenreOptions, type TmdbGenreFilter } from '../../services/tmdb-genres';
 import { pushWatchlistToTrakt } from '../../services/trakt-sync';
 import { markMetaUnwatched, markMetaWatched } from '../../services/series-watched';
 import {
@@ -45,6 +48,9 @@ const RELEASE_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
   day: 'numeric'
 });
 const LIST_SEARCH_PAGE_SIZE = 20;
+// With a score filter, one load reads more source pages so a strict range still fills the grid.
+const RATED_DISCOVER_MIN_RESULTS = 20;
+const RATED_DISCOVER_PAGE_LIMIT = 8;
 const SEARCH_DEBOUNCE_MS = 500;
 type DiscoverFilter = 'all' | 'movie' | 'tv' | 'actor' | 'list';
 type ActorCreditFilter = 'all' | 'movie' | 'series';
@@ -70,8 +76,67 @@ function formatReleaseDate(dateStr?: string): string {
   }
 }
 
+interface RatingRangeFilterProps {
+  label: string;
+  ariaName: string;
+  min: number;
+  max: number;
+  disabled?: boolean;
+  hint?: string;
+  onChange: (min: number, max: number) => void;
+  onCommit: () => void;
+}
+
+const RatingRangeFilter: React.FC<RatingRangeFilterProps> = ({ label, ariaName, min, max, disabled = false, hint, onChange, onCommit }) => (
+  <div className={`rating-filter ${disabled ? 'disabled' : ''}`} title={hint}>
+    <div className="rating-header">
+      <span className="rating-label">{label}</span>
+      <span className="rating-value">{hint && disabled ? hint : `${min} - ${max}`}</span>
+    </div>
+    <div className="rating-slider">
+      <div
+        className="slider-track"
+        style={{ '--min': min, '--max': max } as React.CSSProperties}
+      >
+        <input
+          type="range"
+          min="0"
+          max="10"
+          step="1"
+          value={min}
+          aria-label={`Minimum ${ariaName}`}
+          disabled={disabled}
+          onChange={(e) => {
+            const val = Number(e.target.value);
+            onChange(val, Math.max(val, max));
+          }}
+          onMouseUp={onCommit}
+          onTouchEnd={onCommit}
+          onKeyUp={onCommit}
+        />
+        <input
+          type="range"
+          min="0"
+          max="10"
+          step="1"
+          value={max}
+          aria-label={`Maximum ${ariaName}`}
+          disabled={disabled}
+          onChange={(e) => {
+            const val = Number(e.target.value);
+            onChange(Math.min(val, min), val);
+          }}
+          onMouseUp={onCommit}
+          onTouchEnd={onCommit}
+          onKeyUp={onCommit}
+        />
+      </div>
+    </div>
+  </div>
+);
+
 const Discover: React.FC = () => {
-  const { setSelectedMeta, watchlist, addToWatchlist, removeFromWatchlist, continueWatching, discoverScrollPosition, setDiscoverScrollPosition, discoverItems, setDiscoverItems, setDiscoverPage, discoverCacheKey, setDiscoverCacheKey, discoverFilter, setDiscoverFilter, discoverMode, setDiscoverMode, discoverGenre, setDiscoverGenre, discoverYear, setDiscoverYear, discoverLanguage, setDiscoverLanguage, discoverMinRating, discoverMaxRating, setDiscoverRatingRange, discoverSearchQuery, setDiscoverSearchQuery, discoverListState, updateDiscoverListState, resetDiscoverListState, view, discoverPage, traktConnected } = useStore();
+  const { setSelectedMeta, watchlist, addToWatchlist, removeFromWatchlist, continueWatching, discoverScrollPosition, setDiscoverScrollPosition, discoverItems, setDiscoverItems, setDiscoverPage, discoverCacheKey, setDiscoverCacheKey, discoverFilter, setDiscoverFilter, discoverMode, setDiscoverMode, discoverGenre, setDiscoverGenre, discoverYear, setDiscoverYear, discoverLanguage, setDiscoverLanguage, discoverMinRating, discoverMaxRating, setDiscoverRatingRange, discoverMinImdbRating, discoverMaxImdbRating, setDiscoverImdbRatingRange, discoverSearchQuery, setDiscoverSearchQuery, discoverListState, updateDiscoverListState, resetDiscoverListState, view, discoverPage, traktConnected } = useStore();
   const [discoveryContentMode, setDiscoveryContentMode] = useState(getDiscoveryContentMode);
   const [items, setItems] = useState<MetaPreview[]>([]);
   const [loading, setLoading] = useState(true);
@@ -106,6 +171,7 @@ const Discover: React.FC = () => {
   const fetchRequestIdRef = useRef(0);
   const fetchAbortRef = useRef<AbortController | null>(null);
   const lastLoadRef = useRef(0);
+  const lastLoadAddedItemsRef = useRef(true);
   const initialLoadDone = useRef(false);
   const handledCacheKeyRef = useRef('');
   const actorCreditsSectionRef = useRef<HTMLElement | null>(null);
@@ -134,6 +200,17 @@ const Discover: React.FC = () => {
   const [selectedLanguage, setLocalLanguage] = useState<string | null>(discoverLanguage);
   const [minRating, setMinRating] = useState(discoverMinRating);
   const [maxRating, setMaxRating] = useState(discoverMaxRating);
+  const [minImdbRating, setMinImdbRating] = useState(discoverMinImdbRating);
+  const [maxImdbRating, setMaxImdbRating] = useState(discoverMaxImdbRating);
+  const imdbDataset = useSyncExternalStore(subscribeImdbDataset, getImdbDatasetSnapshot);
+  const imdbRatingsReady = imdbDataset.enabled && imdbDataset.ready;
+  // The IMDb range applies only while the local IMDb ratings dataset can answer it.
+  const imdbFilterActive = imdbRatingsReady && isRatingRangeActive(minImdbRating, maxImdbRating);
+  const imdbFilterHint = imdbRatingsReady
+    ? undefined
+    : imdbDataset.enabled && imdbDataset.refreshing
+      ? 'Downloading IMDb ratings...'
+      : 'Turn on the IMDb ratings dataset in Settings';
   const [languages, setLanguages] = useState<Awaited<ReturnType<typeof getTmdbLanguages>>>(
     []
   );
@@ -150,11 +227,12 @@ const Discover: React.FC = () => {
       selectedLanguage ?? 'any',
       minRating,
       maxRating,
+      imdbFilterActive ? `imdb-${minImdbRating}-${maxImdbRating}` : 'imdb-any',
       discoveryContentMode,
       'discovery-content-v2',
       trimmedSearchQuery.toLowerCase()
     ].join('::');
-  }, [mode, filter, selectedGenre, selectedYear, selectedLanguage, minRating, maxRating, discoveryContentMode, trimmedSearchQuery]);
+  }, [mode, filter, selectedGenre, selectedYear, selectedLanguage, minRating, maxRating, imdbFilterActive, minImdbRating, maxImdbRating, discoveryContentMode, trimmedSearchQuery]);
 
   const languageLabel = useMemo(() => {
     if (!selectedLanguage) {
@@ -168,12 +246,8 @@ const Discover: React.FC = () => {
   }, [languages, selectedLanguage]);
 
   const genreOptions = useMemo(() => {
-    if (filter === 'movie') {
-      return TMDB_GENRES.movie;
-    }
-
-    if (filter === 'tv') {
-      return TMDB_GENRES.tv;
+    if (filter === 'movie' || filter === 'tv' || filter === 'all') {
+      return getGenreOptions(filter);
     }
 
     return [];
@@ -281,8 +355,12 @@ const Discover: React.FC = () => {
       chips.push(`TMDB Score ${minRating}-${maxRating}`);
     }
 
+    if (imdbFilterActive && mode === 'browse') {
+      chips.push(`IMDb Score ${minImdbRating}-${maxImdbRating}`);
+    }
+
     return chips;
-  }, [actorMode, discoveryContentMode, filter, genreLabel, languageLabel, maxRating, minRating, mode, selectedYear, trimmedSearchQuery]);
+  }, [actorMode, discoveryContentMode, filter, genreLabel, imdbFilterActive, languageLabel, maxImdbRating, maxRating, minImdbRating, minRating, mode, selectedYear, trimmedSearchQuery]);
 
   const syncModeWithQuery = useCallback(() => {
     const nextQuery = searchQuery.trim();
@@ -303,6 +381,37 @@ const Discover: React.FC = () => {
     setDiscoverRatingRange(nextMin, nextMax);
     syncModeWithQuery();
   }, [setDiscoverRatingRange, syncModeWithQuery]);
+
+  const commitImdbRatingRange = useCallback((nextMin: number, nextMax: number) => {
+    setDiscoverImdbRatingRange(nextMin, nextMax);
+    syncModeWithQuery();
+  }, [setDiscoverImdbRatingRange, syncModeWithQuery]);
+
+  const switchMediaFilter = (next: TmdbGenreFilter) => {
+    // Actors and Lists already clear the genre, so they count as 'all' here.
+    const from: TmdbGenreFilter = filter === 'movie' || filter === 'tv' ? filter : 'all';
+    const nextGenre = convertGenreForFilter(selectedGenre, from, next);
+    setLocalFilter(next);
+    setDiscoverFilter(next);
+    setLocalGenre(nextGenre);
+    setDiscoverGenre(nextGenre);
+    setSelectedActor(null);
+    setActorCredits([]);
+    syncModeWithQuery();
+  };
+
+  const resetRatingRanges = useCallback(() => {
+    setMinRating(0);
+    setMaxRating(10);
+    setDiscoverRatingRange(0, 10);
+    setMinImdbRating(0);
+    setMaxImdbRating(10);
+    setDiscoverImdbRatingRange(0, 10);
+  }, [setDiscoverImdbRatingRange, setDiscoverRatingRange]);
+
+  useEffect(() => {
+    void initializeImdbDataset();
+  }, []);
 
   const refreshFilters = () => {
     handledCacheKeyRef.current = '';
@@ -339,9 +448,7 @@ const Discover: React.FC = () => {
     setDiscoverYear(null);
     setLocalLanguage(null);
     setDiscoverLanguage(null);
-    setMinRating(0);
-    setMaxRating(10);
-    setDiscoverRatingRange(0, 10);
+    resetRatingRanges();
   };
 
   useEffect(() => {
@@ -468,6 +575,10 @@ const Discover: React.FC = () => {
         return;
       }
       
+      let filteredData: MetaPreview[] = [];
+      let nextPage = page + 1;
+      let exhausted = false;
+
       if (mode === 'search' && trimmedSearchQuery) {
         data = await getTmdbSearch(trimmedSearchQuery, page, fetchController.signal);
         if (filter === 'movie') {
@@ -475,33 +586,50 @@ const Discover: React.FC = () => {
         } else if (filter === 'tv') {
           data = data.filter(d => d.type === 'series');
         }
+        filteredData = data;
+        exhausted = data.length === 0;
       } else if (mode === 'browse') {
-        data = await getTmdbDiscovery({
-          genreId: selectedGenre,
-          year: selectedYear,
-          language: selectedLanguage,
-        }, page, filter === 'all' ? 'all' : filter);
+        const pageLimit = isRatingRangeActive(minRating, maxRating) || imdbFilterActive ? RATED_DISCOVER_PAGE_LIMIT : 1;
+        let sourcePage = page;
+        for (let fetched = 0; fetched < pageLimit && filteredData.length < RATED_DISCOVER_MIN_RESULTS; fetched += 1) {
+          const pageData = await getTmdbDiscovery({
+            genreId: selectedGenre,
+            year: selectedYear,
+            language: selectedLanguage,
+          }, sourcePage, filter === 'all' ? 'all' : filter);
+          if (requestId !== fetchRequestIdRef.current) return;
+          sourcePage += 1;
+          if (pageData.length === 0) {
+            exhausted = true;
+            break;
+          }
+
+          let matches = pageData.filter((item) => isTmdbRatingInRange(item, minRating, maxRating));
+          if (imdbFilterActive && matches.length > 0) {
+            matches = (await attachLocalImdbRatings(matches))
+              .filter((item) => isImdbRatingInRange(item, minImdbRating, maxImdbRating));
+            if (requestId !== fetchRequestIdRef.current) return;
+          }
+          filteredData.push(...matches);
+        }
+        nextPage = sourcePage;
       }
 
       if (requestId !== fetchRequestIdRef.current) return;
-      
-      if (data.length === 0) {
+      lastLoadAddedItemsRef.current = filteredData.length > 0;
+
+      if (exhausted) {
         setHasMore(false);
-      } else {
-        let filteredData = data;
-        
-        if (mode === 'browse') {
-          filteredData = data.filter((item) => isTmdbRatingInRange(item, minRating, maxRating));
-        }
-        
+      }
+      if (!exhausted || filteredData.length > 0) {
         setItems(prev => {
-          const newItems = isLoadMore ? [...prev, ...filteredData!] : filteredData!;
+          const newItems = isLoadMore ? [...prev, ...filteredData] : filteredData;
           setDiscoverItems(newItems);
-          setDiscoverPage(page + 1);
+          setDiscoverPage(nextPage);
           setDiscoverCacheKey(cacheKey);
           return newItems;
         });
-        pageRef.current = page + 1;
+        pageRef.current = nextPage;
         if (page === 1) initialLoadDone.current = true;
       }
     } catch (error) {
@@ -518,7 +646,7 @@ const Discover: React.FC = () => {
         }
       }
     }
-  }, [actorMode, listMode, mode, trimmedSearchQuery, filter, selectedGenre, selectedYear, selectedLanguage, minRating, maxRating, cacheKey, setDiscoverCacheKey, setDiscoverItems, setDiscoverPage, updateDiscoverListState]);
+  }, [actorMode, listMode, mode, trimmedSearchQuery, filter, selectedGenre, selectedYear, selectedLanguage, minRating, maxRating, imdbFilterActive, minImdbRating, maxImdbRating, cacheKey, setDiscoverCacheKey, setDiscoverItems, setDiscoverPage, updateDiscoverListState]);
 
   useEffect(() => {
     if (handledCacheKeyRef.current === cacheKey) {
@@ -618,9 +746,15 @@ const Discover: React.FC = () => {
     
     const container = document.querySelector('.main-content');
     if (container) container.addEventListener('scroll', checkScroll);
-    
+
+    // A strict score filter can leave a grid too short to scroll, so fill it after each load.
+    const fillTimer = !loading && !loadingMore && lastLoadAddedItemsRef.current
+      ? window.setTimeout(checkScroll, 900)
+      : undefined;
+
     return () => {
       if (container) container.removeEventListener('scroll', checkScroll);
+      if (fillTimer !== undefined) window.clearTimeout(fillTimer);
     };
   }, [fetchData, hasMore, loading, loadingMore]);
 
@@ -1101,15 +1235,7 @@ const Discover: React.FC = () => {
             type="button"
             className={`filter-btn ${filter === 'all' ? 'active' : ''}`}
             aria-pressed={filter === 'all'}
-            onClick={() => {
-              setLocalFilter('all');
-              setDiscoverFilter('all');
-              setLocalGenre(null);
-              setDiscoverGenre(null);
-              setSelectedActor(null);
-              setActorCredits([]);
-              syncModeWithQuery();
-            }}
+            onClick={() => switchMediaFilter('all')}
           >
             All
           </button>
@@ -1117,13 +1243,7 @@ const Discover: React.FC = () => {
             type="button"
             className={`filter-btn ${filter === 'movie' ? 'active' : ''}`}
             aria-pressed={filter === 'movie'}
-            onClick={() => {
-              setLocalFilter('movie');
-              setDiscoverFilter('movie');
-              setSelectedActor(null);
-              setActorCredits([]);
-              syncModeWithQuery();
-            }}
+            onClick={() => switchMediaFilter('movie')}
           >
             <FiFilm /> Movies
           </button>
@@ -1131,13 +1251,7 @@ const Discover: React.FC = () => {
             type="button"
             className={`filter-btn ${filter === 'tv' ? 'active' : ''}`}
             aria-pressed={filter === 'tv'}
-            onClick={() => {
-              setLocalFilter('tv');
-              setDiscoverFilter('tv');
-              setSelectedActor(null);
-              setActorCredits([]);
-              syncModeWithQuery();
-            }}
+            onClick={() => switchMediaFilter('tv')}
           >
             <FiTv /> TV
           </button>
@@ -1154,9 +1268,7 @@ const Discover: React.FC = () => {
               setDiscoverYear(null);
               setLocalLanguage(null);
               setDiscoverLanguage(null);
-              setMinRating(0);
-              setMaxRating(10);
-              setDiscoverRatingRange(0, 10);
+              resetRatingRanges();
               syncModeWithQuery();
             }}
           >
@@ -1175,9 +1287,7 @@ const Discover: React.FC = () => {
               setDiscoverYear(null);
               setLocalLanguage(null);
               setDiscoverLanguage(null);
-              setMinRating(0);
-              setMaxRating(10);
-              setDiscoverRatingRange(0, 10);
+              resetRatingRanges();
               syncModeWithQuery();
             }}
           >
@@ -1201,7 +1311,7 @@ const Discover: React.FC = () => {
             className="filter-select"
             value={selectedGenre ?? ''}
             aria-label="Filter by genre"
-            disabled={filter === 'all' || searchOnlyMode}
+            disabled={searchOnlyMode}
             onChange={(e) => {
               const val = e.target.value ? Number(e.target.value) : null;
               setLocalGenre(val);
@@ -1209,7 +1319,7 @@ const Discover: React.FC = () => {
               syncModeWithQuery();
             }}
           >
-            <option value="">{filter === 'all' || searchOnlyMode ? 'Pick Movies or TV first' : 'Genre'}</option>
+            <option value="">Genre</option>
             {genreOptions.map(g => (
               <option key={g.id} value={g.id}>{g.name}</option>
             ))}
@@ -1256,57 +1366,31 @@ const Discover: React.FC = () => {
               ))}
           </select>
 
-          <div className={`rating-filter ${searchOnlyMode ? 'disabled' : ''}`}>
-            <div className="rating-header">
-              <span className="rating-label">TMDB Score</span>
-              <span className="rating-value">{minRating} - {maxRating}</span>
-            </div>
-            <div className="rating-slider">
-              <div 
-                className="slider-track"
-                style={{ '--min': minRating, '--max': maxRating } as any}
-              >
-                <input
-                  type="range"
-                  min="0"
-                  max="10"
-                  step="1"
-                  value={minRating}
-                  aria-label="Minimum TMDB score"
-                  disabled={searchOnlyMode}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setMinRating(val);
-                    if (val > maxRating) setMaxRating(val);
-                  }}
-                  onMouseUp={() => {
-                    commitRatingRange(minRating, maxRating);
-                  }}
-                  onTouchEnd={() => commitRatingRange(minRating, maxRating)}
-                  onKeyUp={() => commitRatingRange(minRating, maxRating)}
-                />
-                <input
-                  type="range"
-                  min="0"
-                  max="10"
-                  step="1"
-                  value={maxRating}
-                  aria-label="Maximum TMDB score"
-                  disabled={searchOnlyMode}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setMaxRating(val);
-                    if (val < minRating) setMinRating(val);
-                  }}
-                  onMouseUp={() => {
-                    commitRatingRange(minRating, maxRating);
-                  }}
-                  onTouchEnd={() => commitRatingRange(minRating, maxRating)}
-                  onKeyUp={() => commitRatingRange(minRating, maxRating)}
-                />
-              </div>
-            </div>
-          </div>
+          <RatingRangeFilter
+            label="TMDB Score"
+            ariaName="TMDB score"
+            min={minRating}
+            max={maxRating}
+            disabled={searchOnlyMode}
+            onChange={(nextMin, nextMax) => {
+              setMinRating(nextMin);
+              setMaxRating(nextMax);
+            }}
+            onCommit={() => commitRatingRange(minRating, maxRating)}
+          />
+          <RatingRangeFilter
+            label="IMDb Score"
+            ariaName="IMDb score"
+            min={minImdbRating}
+            max={maxImdbRating}
+            disabled={searchOnlyMode || !imdbRatingsReady}
+            hint={imdbFilterHint}
+            onChange={(nextMin, nextMax) => {
+              setMinImdbRating(nextMin);
+              setMaxImdbRating(nextMax);
+            }}
+            onCommit={() => commitImdbRatingRange(minImdbRating, maxImdbRating)}
+          />
             </>
           )}
             </div>

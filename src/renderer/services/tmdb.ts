@@ -19,6 +19,7 @@ import {
 import { setApiKey } from './api-keys';
 import { hasPersonalTmdbApiKey, isTmdbServiceConfigured, tmdbClient } from './tmdb-api';
 import { getTmdbEpisodeCacheTtlMs } from './tmdb-request-policy';
+import { resolveDiscoverGenreIds } from './tmdb-genres';
 
 const TMDB_DETAIL_CONCURRENCY = 4;
 const TMDB_DETAIL_MAX_RETRIES = 3;
@@ -544,20 +545,12 @@ export async function getTmdbTvDiscover(
   return fetchDiscoverTv(page, options);
 }
 
-export async function getTmdbDiscovery(
+async function fetchAggregateDiscovery(
   options: TmdbDiscoverOptions,
-  page: number = 1,
-  mediaType: 'all' | 'movie' | 'tv' = 'all',
+  page: number,
+  mediaType: 'all' | 'movie' | 'tv',
+  contentMode: DiscoveryContentMode,
 ): Promise<MetaPreview[]> {
-  const contentMode = getDiscoveryContentMode();
-  if (await hasPersonalTmdbApiKey()) {
-    const [movies, tv] = await Promise.all([
-      mediaType === 'tv' ? Promise.resolve([]) : fetchDiscoverMovies(page, options, contentMode),
-      mediaType === 'movie' ? Promise.resolve([]) : fetchDiscoverTv(page, options, contentMode),
-    ]);
-    return [...movies, ...tv];
-  }
-
   const cacheKey = [
     'tmdb:aggregate:discovery:v1',
     contentMode,
@@ -586,6 +579,42 @@ export async function getTmdbDiscovery(
   });
 }
 
+/**
+ * For media type 'all', options.genreId is a combined genre id from tmdb-genres.ts.
+ * Movies and TV then use their own genre ids, and a side without that genre is skipped.
+ */
+export async function getTmdbDiscovery(
+  options: TmdbDiscoverOptions,
+  page: number = 1,
+  mediaType: 'all' | 'movie' | 'tv' = 'all',
+): Promise<MetaPreview[]> {
+  const contentMode = getDiscoveryContentMode();
+  const genreIds = resolveDiscoverGenreIds(options.genreId, mediaType);
+  const movieOptions = { ...options, genreId: genreIds.movie };
+  const tvOptions = { ...options, genreId: genreIds.tv };
+  const includeMovies = mediaType !== 'tv' && genreIds.movie !== undefined;
+  const includeTv = mediaType !== 'movie' && genreIds.tv !== undefined;
+
+  if (await hasPersonalTmdbApiKey()) {
+    const [movies, tv] = await Promise.all([
+      includeMovies ? fetchDiscoverMovies(page, movieOptions, contentMode) : Promise.resolve([]),
+      includeTv ? fetchDiscoverTv(page, tvOptions, contentMode) : Promise.resolve([]),
+    ]);
+    return [...movies, ...tv];
+  }
+
+  // The shared service accepts one genre id for each request. Without a genre,
+  // one 'all' request still serves both sides.
+  if (mediaType !== 'all' || options.genreId === null || options.genreId === undefined) {
+    return fetchAggregateDiscovery(options, page, mediaType, contentMode);
+  }
+  const [movies, tv] = await Promise.all([
+    includeMovies ? fetchAggregateDiscovery(movieOptions, page, 'movie', contentMode) : Promise.resolve([]),
+    includeTv ? fetchAggregateDiscovery(tvOptions, page, 'tv', contentMode) : Promise.resolve([]),
+  ]);
+  return [...movies, ...tv];
+}
+
 export async function getTmdbLanguages(): Promise<TmdbLanguage[]> {
   try {
     return await getPersistentlyCachedRequest('tmdb:configuration:languages', 30 * 24 * 60 * 60 * 1000, async () => {
@@ -598,47 +627,7 @@ export async function getTmdbLanguages(): Promise<TmdbLanguage[]> {
   }
 }
 
-export const TMDB_GENRES = {
-  movie: [
-    { id: 28, name: 'Action' },
-    { id: 12, name: 'Adventure' },
-    { id: 16, name: 'Animation' },
-    { id: 35, name: 'Comedy' },
-    { id: 80, name: 'Crime' },
-    { id: 99, name: 'Documentary' },
-    { id: 18, name: 'Drama' },
-    { id: 10751, name: 'Family' },
-    { id: 14, name: 'Fantasy' },
-    { id: 36, name: 'History' },
-    { id: 27, name: 'Horror' },
-    { id: 10402, name: 'Music' },
-    { id: 9648, name: 'Mystery' },
-    { id: 10749, name: 'Romance' },
-    { id: 878, name: 'Science Fiction' },
-    { id: 10770, name: 'TV Movie' },
-    { id: 53, name: 'Thriller' },
-    { id: 10752, name: 'War' },
-    { id: 37, name: 'Western' }
-  ],
-  tv: [
-    { id: 10759, name: 'Action & Adventure' },
-    { id: 16, name: 'Animation' },
-    { id: 35, name: 'Comedy' },
-    { id: 80, name: 'Crime' },
-    { id: 99, name: 'Documentary' },
-    { id: 18, name: 'Drama' },
-    { id: 10751, name: 'Family' },
-    { id: 10762, name: 'Kids' },
-    { id: 9648, name: 'Mystery' },
-    { id: 10763, name: 'News' },
-    { id: 10764, name: 'Reality' },
-    { id: 10765, name: 'Sci-Fi & Fantasy' },
-    { id: 10766, name: 'Soap' },
-    { id: 10767, name: 'Talk' },
-    { id: 10768, name: 'War & Politics' },
-    { id: 37, name: 'Western' }
-  ]
-};
+export { TMDB_GENRES } from './tmdb-genres';
 
 async function fetchTmdbSearchPage(
   query: string,

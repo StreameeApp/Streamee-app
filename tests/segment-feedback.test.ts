@@ -38,7 +38,7 @@ test('segment feedback prompt is interactive and uses a durable MPV response pro
   assert.match(osc, /respond_to_segment_feedback\('no', 'user-response'\)/);
   assert.match(osc, /respond_to_segment_feedback\('not-sure', 'user-response'\)/);
   assert.match(osc, /automatic and 'automatic' or 'dismissed'/);
-  assert.match(osc, /\[ Keep watching \]/);
+  assert.match(osc, /'Keep watching'/);
   assert.match(osc, /streamee-segment-feedback-response-request/);
   assert.match(osc, /streamee-segment-feedback-rendered-request/);
   assert.match(osc, /streamee-segment-feedback-hidden-reason/);

@@ -22,7 +22,7 @@ test('TMDB personal credentials use the existing secure credential vault', () =>
 });
 
 test('Settings exposes and securely autosaves the optional TMDB credential', () => {
-  assert.match(settingsSource, /TMDB API Key or Read Access Token/);
+  assert.match(settingsSource, /TMDB API key or read access token/);
   assert.match(settingsSource, /getApiKey\('tmdb'\)/);
   assert.match(settingsSource, /setTmdbSettings\(\{ apiKey: tmdbApiKey \}\)/);
   assert.match(settingsSource, /Stored in Windows Credential Manager and sent only to TMDB/);

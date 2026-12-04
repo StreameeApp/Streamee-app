@@ -1,11 +1,16 @@
-.settings-api-block.imdb-dataset-settings > .settings-field .settings-hint {
-  display: block;
+.imdb-dataset-controls {
+  gap: 12px;
 }
 
 .imdb-dataset-settings .settings-toggle {
   width: 100%;
   padding: 0;
   gap: 12px;
+  border-bottom: 0;
+}
+
+.imdb-dataset-settings .settings-toggle:hover {
+  background: transparent;
 }
 
 .imdb-dataset-settings .settings-toggle-info {
@@ -16,6 +21,42 @@
   flex-shrink: 0;
 }
 
-.imdb-dataset-settings .settings-field > .settings-btn {
-  align-self: flex-start;
+.imdb-dataset-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.imdb-dataset-meta {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.imdb-dataset-meta > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.imdb-dataset-meta dt {
+  color: var(--text-muted);
+}
+
+.imdb-dataset-meta dd {
+  margin: 0;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.imdb-dataset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

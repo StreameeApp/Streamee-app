@@ -168,11 +168,30 @@ pub struct PlayerDetectedSegment {
     pub source: Option<String>,
 }
 
+/// A specific episode that the user selected in the MPV episode menu.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct SmartEpisodeTarget {
+    pub season: u32,
+    pub episode: u32,
+}
+
+/// Parses the "season:episode" value that the MPV episode menu writes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_smart_episode_target(value: &str) -> Option<SmartEpisodeTarget> {
+    let (season, episode) = value.trim().split_once(':')?;
+    Some(SmartEpisodeTarget {
+        season: season.trim().parse().ok()?,
+        episode: episode.trim().parse().ok()?,
+    })
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct SmartNextPendingRequest {
     pub request_id: i64,
     pub mpv_pid: u32,
     pub direction: SmartEpisodeDirection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<SmartEpisodeTarget>,
 }
 
 impl SmartNextPendingRequest {
@@ -646,15 +665,24 @@ fn set_svp_enabled_property(pipe: HANDLE, enabled: bool) {
 
 #[cfg(target_os = "windows")]
 fn show_hdr_message(pipe: HANDLE, message: &str) {
-    let command = MpvCommand {
+    let command = osc_message_command(message, 2500);
+    let _ = send_command(pipe, &command);
+}
+
+/// Shows a message in the OSC message panel (PlexOSC draws it above the
+/// controls), not with MPV's own OSD text at the top-left corner.
+#[cfg(target_os = "windows")]
+fn osc_message_command(message: &str, duration_ms: u64) -> MpvCommand {
+    MpvCommand {
         command: vec![
-            serde_json::json!("show-text"),
+            serde_json::json!("script-message-to"),
+            serde_json::json!("PlexOSC"),
+            serde_json::json!("osc-message"),
             serde_json::json!(message),
-            serde_json::json!(2500),
+            serde_json::json!(format!("{:.2}", duration_ms as f64 / 1000.0)),
         ],
         request_id: None,
-    };
-    let _ = send_command(pipe, &command);
+    }
 }
 
 #[tauri::command]
@@ -679,6 +707,34 @@ pub async fn set_smart_next_available(available: bool) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = available;
+        Err("Not implemented for this platform".to_string())
+    }
+}
+
+/// Publishes the episode list (JSON) that the MPV episode menu shows. An empty
+/// string removes the list.
+#[tauri::command]
+pub async fn set_player_episode_list(episode_list: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let pipe = connect_to_mpv_pipe().ok_or_else(|| "MPV not connected".to_string())?;
+        let command = MpvCommand {
+            command: vec![
+                serde_json::json!("set_property"),
+                serde_json::json!("user-data/streamee-episode-list"),
+                serde_json::json!(episode_list),
+            ],
+            request_id: None,
+        };
+        let result = send_command(pipe, &command);
+        unsafe {
+            let _ = CloseHandle(pipe);
+        }
+        confirmed_unit_command(result, "set episode list")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = episode_list;
         Err("Not implemented for this platform".to_string())
     }
 }
@@ -738,14 +794,7 @@ pub async fn show_player_message(message: String, duration_ms: Option<u64>) -> R
     {
         let pipe = connect_to_mpv_pipe_with_retry()
             .ok_or_else(|| "MPV not connected after retry".to_string())?;
-        let command = MpvCommand {
-            command: vec![
-                serde_json::json!("show-text"),
-                serde_json::json!(message),
-                serde_json::json!(duration_ms.unwrap_or(2500).clamp(500, 10_000)),
-            ],
-            request_id: None,
-        };
+        let command = osc_message_command(&message, duration_ms.unwrap_or(2500).clamp(500, 10_000));
         let result = send_command(pipe, &command);
         unsafe {
             let _ = CloseHandle(pipe);
@@ -3066,6 +3115,27 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                                 _ => SmartEpisodeDirection::Next,
                             })
                             .unwrap_or(SmartEpisodeDirection::Next);
+                            // The episode menu writes a specific target; the
+                            // previous/next buttons do not. Clear it so that a
+                            // later previous/next request does not reuse it.
+                            let target =
+                                get_property_value(pipe, "user-data/streamee-smart-episode-target")
+                                    .and_then(|value| {
+                                        value.as_str().and_then(parse_smart_episode_target)
+                                    });
+                            if target.is_some() {
+                                let clear_target_cmd = MpvCommand {
+                                    command: vec![
+                                        serde_json::json!("set_property"),
+                                        serde_json::json!(
+                                            "user-data/streamee-smart-episode-target"
+                                        ),
+                                        serde_json::json!(""),
+                                    ],
+                                    request_id: None,
+                                };
+                                let _ = send_command(pipe, &clear_target_cmd);
+                            }
                             let clear_request_cmd = MpvCommand {
                                 command: vec![
                                     serde_json::json!("set_property"),
@@ -3083,6 +3153,7 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                                             request_id: request,
                                             mpv_pid,
                                             direction,
+                                            target,
                                         });
                                         true
                                     } else {
@@ -3092,7 +3163,7 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                                 .unwrap_or(false);
                             if accepted {
                                 info!(
-                                    "[MPV IPC] Smart episode request {request} retained for renderer (MPV {mpv_pid}, direction={direction:?})"
+                                    "[MPV IPC] Smart episode request {request} retained for renderer (MPV {mpv_pid}, direction={direction:?}, target={target:?})"
                                 );
                                 let _ = app_handle.emit(
                                     "player://smart-next-requested",
@@ -3100,6 +3171,7 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                                         "request_id": request,
                                         "mpv_pid": mpv_pid,
                                         "direction": direction,
+                                        "target": target,
                                         "filename": current_state.filename,
                                         "playlist_pos": current_state.playlist_pos,
                                     }),
@@ -3580,8 +3652,9 @@ pub fn stop_player_watcher() {
 mod smart_next_tests {
     use super::{
         cached_tail_seconds, cached_window_end_seconds, mpv_start_option,
-        next_smart_next_request_id, rife_sustaining, should_request_smart_next,
-        SmartEpisodeDirection, SmartNextPendingRequest,
+        next_smart_next_request_id, parse_smart_episode_target, rife_sustaining,
+        should_request_smart_next, SmartEpisodeDirection, SmartEpisodeTarget,
+        SmartNextPendingRequest,
     };
 
     #[test]
@@ -3636,6 +3709,7 @@ mod smart_next_tests {
             request_id: 10_000,
             mpv_pid: 200,
             direction: SmartEpisodeDirection::Previous,
+            target: None,
         };
 
         assert!(request.belongs_to(200));
@@ -3644,6 +3718,7 @@ mod smart_next_tests {
             request_id: 10_000,
             mpv_pid: 0,
             direction: SmartEpisodeDirection::Next,
+            target: None,
         }
         .belongs_to(0));
     }
@@ -3654,6 +3729,7 @@ mod smart_next_tests {
             request_id: 10_001,
             mpv_pid: 200,
             direction: SmartEpisodeDirection::Previous,
+            target: None,
         };
 
         assert_eq!(
@@ -3664,6 +3740,28 @@ mod smart_next_tests {
                 "direction": "previous",
             }),
         );
+    }
+
+    #[test]
+    fn episode_menu_targets_parse_season_and_episode() {
+        assert_eq!(
+            parse_smart_episode_target("2:7"),
+            Some(SmartEpisodeTarget {
+                season: 2,
+                episode: 7
+            })
+        );
+        assert_eq!(
+            parse_smart_episode_target(" 0 : 3 "),
+            Some(SmartEpisodeTarget {
+                season: 0,
+                episode: 3
+            })
+        );
+        assert_eq!(parse_smart_episode_target(""), None);
+        assert_eq!(parse_smart_episode_target("2"), None);
+        assert_eq!(parse_smart_episode_target("a:b"), None);
+        assert_eq!(parse_smart_episode_target("-1:3"), None);
     }
 
     #[test]

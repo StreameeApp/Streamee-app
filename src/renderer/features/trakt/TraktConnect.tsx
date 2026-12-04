@@ -161,8 +161,8 @@ const TraktConnect: React.FC<TraktConnectProps> = ({
               disabled={syncStatus === 'syncing'}
               type="button"
             >
-              {syncStatus === 'syncing' && <><FiRefreshCw className="spin" /> Syncing...</>}
-              {syncStatus === 'success' && <><FiCheck /> Synced!</>}
+              {syncStatus === 'syncing' && <><FiRefreshCw className="spin" /> Syncing…</>}
+              {syncStatus === 'success' && <><FiCheck /> Synced</>}
               {syncStatus === 'error' && <><FiX /> Failed</>}
               {syncStatus === 'idle' && <><FiRefreshCw /> Resync with Trakt</>}
             </button>
@@ -177,13 +177,6 @@ const TraktConnect: React.FC<TraktConnectProps> = ({
 
   return (
     <div className="trakt-connect">
-      <div className="trakt-header">
-        <h3>Trakt.tv Sync</h3>
-        <p className="trakt-description">
-          Connect your Trakt account to sync watch history, watchlist, and view your calendar.
-        </p>
-      </div>
-
       {status === 'idle' && (
         <button className="trakt-btn connect" onClick={handleConnect}>
           <FiLink /> Connect to Trakt
@@ -193,7 +186,7 @@ const TraktConnect: React.FC<TraktConnectProps> = ({
       {status === 'loading' && (
         <div className="trakt-loading">
           <FiRefreshCw className="spin" />
-          <span>Starting authentication...</span>
+          <span>Starting authentication…</span>
         </div>
       )}
 
@@ -218,7 +211,7 @@ const TraktConnect: React.FC<TraktConnectProps> = ({
       {status === 'success' && (
         <div className="trakt-success">
           <FiCheck />
-          <span>Connected successfully!</span>
+          <span>Connected</span>
         </div>
       )}
 
@@ -226,7 +219,7 @@ const TraktConnect: React.FC<TraktConnectProps> = ({
         <div className="trakt-error">
           <p>{errorMessage || 'Authentication failed. Please try again.'}</p>
           <button className="trakt-btn retry" onClick={() => { setStatus('idle'); setErrorMessage(''); }}>
-            Try Again
+            Try again
           </button>
         </div>
       )}

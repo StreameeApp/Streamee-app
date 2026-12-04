@@ -326,6 +326,8 @@ export interface PlayerSmartNextRequestedPayload {
   request_id: number;
   mpv_pid: number;
   direction: 'next' | 'previous';
+  /** Set when the user selected a specific episode in the MPV episode menu. */
+  target?: { season: number; episode: number } | null;
   filename: string;
   playlist_pos: number;
 }
@@ -786,6 +788,9 @@ const tauriAPI = {
     setSmartNextAvailable: async (available: boolean) => {
       await invoke('set_smart_next_available', { available });
     },
+    setEpisodeList: async (episodeList: string) => {
+      await invoke('set_player_episode_list', { episodeList });
+    },
     restoreSmartNextWindowState: async (
       pid: number,
       fullscreen: boolean | null,
@@ -793,7 +798,7 @@ const tauriAPI = {
       await invoke('restore_smart_next_window_state', { pid, fullscreen });
     },
     getPendingSmartNextRequest: async () => {
-      return await invoke<Pick<PlayerSmartNextRequestedPayload, 'request_id' | 'mpv_pid' | 'direction'> | null>('get_pending_smart_next_request');
+      return await invoke<Pick<PlayerSmartNextRequestedPayload, 'request_id' | 'mpv_pid' | 'direction' | 'target'> | null>('get_pending_smart_next_request');
     },
     ackSmartNextRequest: async (requestId: number, mpvPid: number) => {
       return await invoke<boolean>('ack_smart_next_request', { requestId, mpvPid });

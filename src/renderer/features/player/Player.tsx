@@ -13,6 +13,8 @@ import { loadInstalledAddons } from '../../services/installed-addons';
 import { selectDirectStartupReplacement } from '../../services/direct-startup-failover';
 import { buildDirectStreamCacheIdentity } from '../../services/stream-cache-identity';
 import {
+  annotateEpisodeMenuEntries,
+  buildEpisodeMenuEntries,
   rankSmartNextCandidates,
   rememberCompletedSmartNextRequest,
   orderSmartEpisodeSeasons,
@@ -22,6 +24,7 @@ import {
   shouldReuseSmartNextPreparation,
   smartNextRequestKey,
   SMART_NEXT_AUTOLOAD_TRIGGER_RATIO,
+  type EpisodeMenuEntry,
   type RankedSmartNextCandidate,
   type SmartEpisodeDirection,
   type SmartEpisodeTarget,
@@ -864,6 +867,8 @@ const Player: React.FC = () => {
   const smartNextCompletedRequestsRef = useRef<Set<string>>(new Set());
   const smartNextPreparationRef = useRef<SmartNextPreparationEntry | null>(null);
   const smartPreviousPreparationRef = useRef<SmartNextPreparationEntry | null>(null);
+  // Episodes that the user selects in the MPV episode menu.
+  const smartJumpPreparationRef = useRef<SmartNextPreparationEntry | null>(null);
   const smartNextWarmupHandoffRef = useRef<SmartNextWarmupHandoff | null>(null);
   const smartNextPerformanceRef = useRef<SmartNextPerformanceTrace | null>(null);
   const smartNextTransitionRef = useRef(false);
@@ -2332,6 +2337,7 @@ const Player: React.FC = () => {
         filename: string,
         direction: SmartEpisodeDirection = 'next',
         trace: SmartNextPerformanceTrace | null = smartNextPerformanceRef.current,
+        explicitTarget: SmartNextTarget | null = null,
       ): SmartNextPreparationEntry => {
         if (!selectedMeta || selectedMeta.type !== 'series') {
           throw new Error('Smart Next is only available for TV episodes.');
@@ -2352,13 +2358,15 @@ const Player: React.FC = () => {
           isAddonMetadata ? selectedMeta.id : tmdbId,
           currentEpisode.season,
           currentEpisode.episode,
-          direction,
+          explicitTarget ? `target-${explicitTarget.season}-${explicitTarget.episode}` : direction,
           configuredAddons,
           selectedStream.torrent.id || selectedStream.url,
         ].join(':');
-        const preparationRef = direction === 'next'
-          ? smartNextPreparationRef
-          : smartPreviousPreparationRef;
+        const preparationRef = explicitTarget
+          ? smartJumpPreparationRef
+          : direction === 'next'
+            ? smartNextPreparationRef
+            : smartPreviousPreparationRef;
         const existing = preparationRef.current;
         if (
           existing
@@ -2374,9 +2382,10 @@ const Player: React.FC = () => {
 
         let entry: SmartNextPreparationEntry;
         const promise = (async (): Promise<SmartNextPreparedMatch> => {
-          const target = isAddonMetadata
-            ? findAdjacentAddonEpisode(selectedMeta.episodes, currentEpisode, direction)
-            : await findAdjacentAiredEpisode(tmdbId as number, currentEpisode, direction);
+          const target = explicitTarget
+            ?? (isAddonMetadata
+              ? findAdjacentAddonEpisode(selectedMeta.episodes, currentEpisode, direction)
+              : await findAdjacentAiredEpisode(tmdbId as number, currentEpisode, direction));
           if (trace) {
             trace.nextEpisodeResolvedAt = Date.now();
             logSmartNextPerformance('next-episode-resolved', {
@@ -2677,7 +2686,24 @@ const Player: React.FC = () => {
         filename: string,
         allowUnwarmedFallback = false,
         direction: SmartEpisodeDirection = 'next',
+        requestedTarget: SmartNextTarget | null = null,
       ) => {
+        // An episode from the MPV episode menu can be the one that the
+        // background preparation already found and warmed; reuse it then.
+        const adjacentPrepared = (direction === 'next'
+          ? smartNextPreparationRef
+          : smartPreviousPreparationRef).current?.result?.target;
+        const jumpTarget = requestedTarget
+          && !(
+            adjacentPrepared
+            && adjacentPrepared.season === requestedTarget.season
+            && adjacentPrepared.episode === requestedTarget.episode
+          )
+          ? requestedTarget
+          : null;
+        const requestLabel = requestedTarget
+          ? `episode ${formatSmartNextEpisode(requestedTarget)}`
+          : `${direction} episode`;
         if (!isCurrentPlaybackLaunch()) return false;
         if (smartNextRequestInFlight) {
           console.log('[Smart Next] Ignoring request while another transition is running');
@@ -2689,19 +2715,26 @@ const Player: React.FC = () => {
         try {
           const store = useStore.getState();
           if (
-            direction === 'next'
+            !requestedTarget
+            && direction === 'next'
             && store.playlistActive
             && store.playlistCurrentIndex < store.playlistFiles.length - 1
           ) {
             await window.electronAPI.player.playlistNext();
             return true;
           }
-          if (direction === 'previous' && store.playlistActive && store.playlistCurrentIndex > 0) {
+          if (
+            !requestedTarget
+            && direction === 'previous'
+            && store.playlistActive
+            && store.playlistCurrentIndex > 0
+          ) {
             await window.electronAPI.player.playlistPrev();
             return true;
           }
           const activeTrace = smartNextPerformanceRef.current;
-          const trace = direction === 'next'
+          const trace = !jumpTarget
+            && direction === 'next'
             && activeTrace?.direction === 'next'
             && smartNextPreparationRef.current != null
             ? activeTrace
@@ -2714,9 +2747,9 @@ const Player: React.FC = () => {
                 : smartPreviousPreparationRef.current?.result
             ),
           }, trace);
-          const preparation = getOrCreateSmartNextPreparation(filename, direction, trace);
+          const preparation = getOrCreateSmartNextPreparation(filename, direction, trace, jumpTarget);
           if (!preparation.result) {
-            showSmartNextMessage(`Preparing ${direction} episode...`, 5000);
+            showSmartNextMessage(`Preparing ${requestLabel}...`, 5000);
           }
           const prepared = await preparation.promise;
           await preparation.warmupPromise;
@@ -2763,8 +2796,11 @@ const Player: React.FC = () => {
           const matchSummary = best.matchedTraits.slice(0, 3).join(', ');
 
           flushCurrentPlayingProgress();
+          const transitionLabel = requestedTarget
+            ? 'Episode'
+            : direction === 'next' ? 'Next' : 'Previous';
           showSmartNextMessage(
-            `${direction === 'next' ? 'Next' : 'Previous'} ${episodeLabel}: ${matchSummary || best.result.quality}`,
+            `${transitionLabel} ${episodeLabel}: ${matchSummary || best.result.quality}`,
             4000,
           );
 
@@ -2859,7 +2895,9 @@ const Player: React.FC = () => {
           smartNextWindowRestoreRef.current = null;
           const message = error instanceof Error ? error.message : String(error);
           console.error('[Smart Next] Failed:', error);
-          const failureMessage = `${direction === 'next' ? 'Smart Next' : 'Previous episode'}: ${message}`;
+          const failureMessage = requestedTarget
+            ? `Episode ${formatSmartNextEpisode(requestedTarget)}: ${message}`
+            : `${direction === 'next' ? 'Smart Next' : 'Previous episode'}: ${message}`;
           if (currentPlayerClosing && isCurrentPlaybackLaunch()) {
             // The player was already closing, so a message shown in it would
             // never be seen. Report the failure in the app with Retry instead.
@@ -2938,6 +2976,145 @@ const Player: React.FC = () => {
               }
             : null
         );
+      };
+      // The MPV episode menu shows the files of the current playlist, or else
+      // the show's episodes. The show's episodes are loaded one time for each
+      // playback launch; the list is sent again when the episode changes.
+      let episodeMenuShowEpisodes: Promise<EpisodeMenuEntry[]> | null = null;
+      let episodeMenuPublishedKey: string | null = null;
+      let episodeMenuPublishInFlight = false;
+      // A file that loads while a publish runs is sent after that publish.
+      let episodeMenuPendingPublish: { filename: string; playlistPos?: number } | null = null;
+      const loadEpisodeMenuShowEpisodes = (
+        current: SmartNextTarget | null,
+      ): Promise<EpisodeMenuEntry[]> => {
+        episodeMenuShowEpisodes ??= (async (): Promise<EpisodeMenuEntry[]> => {
+          if (!selectedMeta || selectedMeta.type !== 'series') return [];
+          // Specials are shown only while a special plays, like Smart Next.
+          const includeSeason = (season: number) => season > 0 || current?.season === 0;
+          if (selectedMeta.metadataSource === 'addon') {
+            return (selectedMeta.episodes || [])
+              .filter((episode) => includeSeason(episode.season))
+              .map((episode) => ({
+                season: episode.season,
+                episode: episode.episode,
+                title: episode.title,
+              }));
+          }
+          const tmdbId = Number(selectedMeta.id.split(':')[1]);
+          if (!Number.isFinite(tmdbId)) return [];
+          const entries: EpisodeMenuEntry[] = [];
+          let upcomingAdded = false;
+          const seasons = (await getTmdbSeasons(tmdbId))
+            .map((season) => season.season_number)
+            .filter(includeSeason)
+            .sort((a, b) => a - b);
+          for (const season of seasons) {
+            if (!isCurrentPlaybackLaunch()) return entries;
+            for (const episode of await getTmdbEpisodes(tmdbId, season)) {
+              if (isAiredEpisode(episode.air_date)) {
+                entries.push({
+                  season,
+                  episode: episode.episode_number,
+                  title: episode.name,
+                });
+              } else if (!upcomingAdded && season > 0 && episode.air_date) {
+                // Show only the next regular episode that has an air date.
+                upcomingAdded = true;
+                const airDate = new Date(`${episode.air_date}T00:00:00`);
+                entries.push({
+                  season,
+                  episode: episode.episode_number,
+                  title: episode.name,
+                  upcoming: true,
+                  note: Number.isFinite(airDate.getTime())
+                    ? `Airs ${airDate.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+                    : 'Not aired yet',
+                });
+              }
+            }
+          }
+          return entries;
+        })();
+        return episodeMenuShowEpisodes;
+      };
+      const publishEpisodeMenu = (filename: string, playlistPos?: number) => {
+        if (!isCurrentPlaybackLaunch() || !selectedMeta || selectedMeta.type !== 'series') {
+          return;
+        }
+        if (episodeMenuPublishInFlight) {
+          episodeMenuPendingPublish = { filename, playlistPos };
+          return;
+        }
+        const store = useStore.getState();
+        const queue = store.playbackIdentityItems.length > 1
+          ? store.playbackIdentityItems
+          : store.playlistFiles.map((file) => ({
+              title: file.name,
+              season: file.season,
+              episode: file.episode,
+            }));
+        const playlistMode = queue.length > 1;
+        // Outside a playlist, an episode change needs Smart Next.
+        if (!playlistMode && !smartNextAvailable) return;
+
+        const current = resolveIntroDbEpisode(filename, playlistPos);
+        const key = [
+          mpvPidRef.current ?? 0,
+          playlistMode ? `playlist-${queue.length}` : 'show',
+          current?.season ?? '',
+          current?.episode ?? '',
+        ].join(':');
+        if (key === episodeMenuPublishedKey) return;
+
+        episodeMenuPublishInFlight = true;
+        void (async () => {
+          const showEpisodes = await loadEpisodeMenuShowEpisodes(current).catch((error) => {
+            console.warn('[Episode Menu] Could not load the episode list:', error);
+            return [] as EpisodeMenuEntry[];
+          });
+          if (!isCurrentPlaybackLaunch() || !selectedMeta) return;
+          const latest = useStore.getState();
+          const watchId = selectedMeta.metadataSource === 'addon'
+            ? selectedMeta.id
+            : selectedMeta.id.split(':')[1];
+          const continueWatchingId = `tv:${selectedMeta.id.split(':')[1]}`;
+          const continueItem = latest.continueWatching.find((item) =>
+            item.metaId === selectedMeta.id || item.metaId === continueWatchingId
+          );
+          const episodes = annotateEpisodeMenuEntries(
+            buildEpisodeMenuEntries(playlistMode ? queue : [], showEpisodes),
+            {
+              isWatched: (season, episode) => !!latest.watchedEpisodes[`${watchId}:${season}:${episode}`],
+              inProgress: typeof continueItem?.season === 'number' && typeof continueItem.episode === 'number'
+                ? { season: continueItem.season, episode: continueItem.episode, progress: continueItem.progress }
+                : null,
+            },
+          );
+          if (episodes.length > 0) {
+            const seasonCount = new Set(
+              episodes
+                .filter((entry) => !entry.upcoming && typeof entry.season === 'number' && entry.season > 0)
+                .map((entry) => entry.season),
+            ).size;
+            await window.electronAPI.player.setEpisodeList(JSON.stringify({
+              title: selectedMeta.name,
+              season_count: seasonCount,
+              current,
+              episodes,
+            }));
+          }
+          episodeMenuPublishedKey = key;
+        })()
+          .catch((error) => {
+            console.debug('[Episode Menu] Could not send the episode list to MPV:', error);
+          })
+          .finally(() => {
+            episodeMenuPublishInFlight = false;
+            const pending = episodeMenuPendingPublish;
+            episodeMenuPendingPublish = null;
+            if (pending) publishEpisodeMenu(pending.filename, pending.playlistPos);
+          });
       };
       const segmentFeedbackSourceLabel = (candidate: SegmentFeedbackCandidate): string => {
         if (candidate.source === 'chapter') return 'Chapter';
@@ -4431,7 +4608,10 @@ const Player: React.FC = () => {
         }
       };
       const consumeSmartNextRequest = async (
-        request: SmartNextRequestIdentity & { direction?: SmartEpisodeDirection },
+        request: SmartNextRequestIdentity & {
+          direction?: SmartEpisodeDirection;
+          target?: SmartNextTarget | null;
+        },
         filename: string,
       ) => {
         const requestKey = smartNextRequestKey(request);
@@ -4450,7 +4630,12 @@ const Player: React.FC = () => {
         smartNextActiveRequestRef.current = requestKey;
         console.log('[Smart Next] Consuming retained request', { ...request, filename });
         try {
-          await handleSmartNextRequest(filename, true, request.direction ?? 'next');
+          await handleSmartNextRequest(
+            filename,
+            true,
+            request.direction ?? 'next',
+            request.target ?? null,
+          );
         } finally {
           rememberCompletedSmartNextRequest(smartNextCompletedRequestsRef.current, requestKey);
           await acknowledgeSmartNextRequest(request);
@@ -4880,6 +5065,7 @@ const Player: React.FC = () => {
           );
           restoreSmartNextWindowState();
           syncSmartNextAvailability();
+          publishEpisodeMenu(data.filename, data.playlist_pos ?? undefined);
           void recoverPendingSmartNextRequest(data.filename);
           maybePrepareSmartNextInBackground(
             data.filename,
@@ -6977,6 +7163,7 @@ const Player: React.FC = () => {
         useStore.getState().setPlaybackTransitionActive(false);
         smartNextPendingPersistenceRef.current = null;
         void window.electronAPI.player.setSmartNextAvailable(false).catch(() => {});
+        void window.electronAPI.player.setEpisodeList('').catch(() => {});
         restartSubtitlePipeline = null;
         restartSubtitlePipelineRef.current = null;
         setRetryWhisperAction(null);

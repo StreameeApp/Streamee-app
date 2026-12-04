@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { FiCheck, FiX, FiFolder, FiRefreshCw, FiFileText, FiDownload, FiCpu, FiVolume2, FiTrash2, FiMonitor, FiDatabase, FiKey, FiPlayCircle, FiZap, FiRadio, FiHardDrive, FiInfo, FiWifi, FiCopy, FiExternalLink, FiSearch, FiPackage, FiChevronDown } from 'react-icons/fi';
+import { FiCheck, FiX, FiFolder, FiRefreshCw, FiFileText, FiDownload, FiCpu, FiVolume2, FiTrash2, FiMonitor, FiDatabase, FiKey, FiPlayCircle, FiZap, FiRadio, FiHardDrive, FiInfo, FiWifi, FiCopy, FiExternalLink, FiSearch, FiPackage, FiChevronDown, FiSkipForward, FiGlobe } from 'react-icons/fi';
 import { loadInstalledAddons, uninstallAddon } from '../../services/installed-addons';
 import { getTraktRateLimitRetryAt, isAuthenticated as checkTraktAuth } from '../../services/trakt';
 import { detectSystemTmdbWatchRegion, setTmdbSettings } from '../../services/tmdb';
@@ -66,43 +66,43 @@ const SETTINGS_CATEGORIES = [
   {
     id: 'providers',
     label: 'Providers & Accounts',
-    description: 'Metadata, sync, and streaming source connections.',
+    description: 'Metadata providers, account sync, and what appears when you browse.',
     icon: <FiRadio />,
   },
   {
     id: 'streamee-addon',
-    label: 'Streamee Addon',
-    description: 'Install, prioritize, and manage your configured source add-ons.',
+    label: 'Add-ons',
+    description: 'Install, order, and manage your source add-ons.',
     icon: <FiPackage />,
   },
   {
     id: 'playback',
     label: 'Playback',
-    description: 'Audio, video, and player behavior.',
+    description: 'Picture, sound, skipping, and player behavior.',
     icon: <FiPlayCircle />,
   },
   {
     id: 'subtitles',
-    label: 'Subtitles',
-    description: 'Automatic subtitle generation and WhisperLive.',
+    label: 'Subtitles & Language',
+    description: 'Preferred audio and subtitle tracks, plus generated subtitles.',
     icon: <FiFileText />,
+  },
+  {
+    id: 'integrations',
+    label: 'Frame Interpolation',
+    description: 'RIFE, OptiFlow, and SVP motion smoothing for MPV.',
+    icon: <FiZap />,
   },
   {
     id: 'network-storage',
     label: 'Network & Storage',
-    description: 'Remote access, stream caching, and connection settings.',
+    description: 'Stream cache, listening port, and phone remote.',
     icon: <FiHardDrive />,
-  },
-  {
-    id: 'integrations',
-    label: 'Integrations',
-    description: 'SVP and optional external playback tools.',
-    icon: <FiZap />,
   },
   {
     id: 'data-about',
     label: 'Data & About',
-    description: 'Local data controls and application details.',
+    description: 'Local data, updates, credits, and legal documents.',
     icon: <FiDatabase />,
   },
 ] as const;
@@ -288,7 +288,7 @@ const RuntimeInstallerPanel: React.FC<RuntimeInstallerPanelProps> = ({
               <span style={determinateProgress ? { width: `${progress}%` } : undefined} />
             </div>
             <span className="settings-runtime-progress-label">
-              {progressLabel || (determinateProgress ? `${progress}%` : 'Installing...')}
+              {progressLabel || (determinateProgress ? `${progress}%` : 'Installing…')}
             </span>
           </div>
         )}
@@ -476,7 +476,7 @@ const Settings: React.FC = () => {
   const optiflowSavingRef = useRef(false);
   const [optiflowSaveMessage, setOptiflowSaveMessage] = useState<string | null>(null);
   const [optiflowRuntimeInfo, setOptiflowRuntimeInfo] = useState<OptiflowRuntimeInfo | null>(null);
-  const [optiflowRuntimeMessage, setOptiflowRuntimeMessage] = useState('Checking NVIDIA Optical Flow runtime...');
+  const [optiflowRuntimeMessage, setOptiflowRuntimeMessage] = useState('Checking NVIDIA Optical Flow runtime…');
   const [mpvRifeModel, setMpvRifeModel] = useState<RifeModel>('4.6');
   const [mpvRifeMultiplier, setMpvRifeMultiplier] = useState<RifeMultiplier>(2);
   const [mpvRifeGpuStreams, setMpvRifeGpuStreams] = useState<RifeGpuStreams>(2);
@@ -487,7 +487,7 @@ const Settings: React.FC = () => {
   const [rifeRuntimeInfo, setRifeRuntimeInfo] = useState<RifeRuntimeInfo | null>(null);
   const [rifeInstallStatus, setRifeInstallStatus] = useState<'idle' | 'installing' | 'success' | 'error'>('idle');
   const [rifeInstallPhase, setRifeInstallPhase] = useState<'downloading' | 'extracting' | 'complete'>('downloading');
-  const [rifeInstallMessage, setRifeInstallMessage] = useState('Checking RIFE Runtime...');
+  const [rifeInstallMessage, setRifeInstallMessage] = useState('Checking RIFE Runtime…');
   const [rifeInstallProgress, setRifeInstallProgress] = useState(0);
   const [rifePreparationResolution, setRifePreparationResolution] = useState<RifePreparationResolution>('2160');
   const [rifePreparationStatus, setRifePreparationStatus] = useState<'idle' | 'preparing' | 'success' | 'error'>('idle');
@@ -509,8 +509,6 @@ const Settings: React.FC = () => {
   const [whisperRuntimeStatus, setWhisperRuntimeStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
   const [whisperRuntimeMessage, setWhisperRuntimeMessage] = useState<string | null>(null);
   const [whisperRuntimeReady, setWhisperRuntimeReady] = useState<boolean | null>(null);
-  const [audioNormalizerInstallStatus, setAudioNormalizerInstallStatus] = useState<'idle' | 'installing' | 'success' | 'error'>('idle');
-  const [audioNormalizerInstallMessage, setAudioNormalizerInstallMessage] = useState<string | null>(null);
   const [torrentPortTestStatus, setTorrentPortTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
   const [torrentPortTestResult, setTorrentPortTestResult] = useState<TorrentPortTestResult | null>(null);
   const [torrentPortTestError, setTorrentPortTestError] = useState<string | null>(null);
@@ -553,17 +551,17 @@ const Settings: React.FC = () => {
 
   const updaterActionLabel = (() => {
     switch (updaterSnapshot.status) {
-      case 'checking': return 'Checking...';
+      case 'checking': return 'Checking…';
       case 'available': return `Download v${updaterSnapshot.version}`;
       case 'downloading': {
-        if (!updaterSnapshot.totalBytes) return 'Downloading...';
+        if (!updaterSnapshot.totalBytes) return 'Downloading…';
         const percent = Math.min(100, Math.round(
           (updaterSnapshot.downloadedBytes / updaterSnapshot.totalBytes) * 100,
         ));
         return `Downloading ${percent}%`;
       }
       case 'ready': return 'Install and restart';
-      case 'installing': return 'Installing...';
+      case 'installing': return 'Installing…';
       default: return 'Check for updates';
     }
   })();
@@ -984,7 +982,7 @@ const Settings: React.FC = () => {
     }
 
     setClearSyncDataStatus('clearing');
-    setClearSyncDataMessage('Clearing local sync data...');
+    setClearSyncDataMessage('Clearing local sync data…');
 
     try {
       clearSyncState();
@@ -1012,7 +1010,7 @@ const Settings: React.FC = () => {
 
     hasLoadedSettingsRef.current = false;
     setClearLocalDataStatus('clearing');
-    setClearLocalDataMessage('Clearing all local Streamee data...');
+    setClearLocalDataMessage('Clearing all local Streamee data…');
 
     try {
       clearSyncState();
@@ -1038,7 +1036,7 @@ const Settings: React.FC = () => {
       });
       removeLocalStorageKeys((key) => key.startsWith('streamee-'));
       setClearLocalDataStatus('success');
-      setClearLocalDataMessage('Local data cleared. Reloading...');
+      setClearLocalDataMessage('Local data cleared. Reloading…');
       window.setTimeout(() => window.location.reload(), 700);
     } catch (error) {
       setClearLocalDataStatus('error');
@@ -1177,7 +1175,7 @@ const Settings: React.FC = () => {
     await window.electronAPI.settings.setSetting('remoteControlEnabled', String(remoteControlEnabled));
     await window.electronAPI.settings.setSetting('remoteControlPort', String(remoteControlPort));
     setRemoteControlStatus('starting');
-    setRemoteControlMessage(remoteControlEnabled ? 'Starting remote control...' : 'Stopping remote control...');
+    setRemoteControlMessage(remoteControlEnabled ? 'Starting remote control…' : 'Stopping remote control…');
     try {
       const info = await invoke<RemoteControlInfo>('configure_remote_control', {
         enabled: remoteControlEnabled,
@@ -1267,7 +1265,7 @@ const Settings: React.FC = () => {
     let unlistenPreparation: (() => void) | null = null;
     let unlistenPlaybackStatus: (() => void) | null = null;
     let unlistenPlayerClosed: (() => void) | null = null;
-    setRifeInstallMessage('Checking RIFE Runtime...');
+    setRifeInstallMessage('Checking RIFE Runtime…');
     setRifePlaybackStatus(null);
 
     void window.electronAPI.rife.onInstallProgress((progress) => {
@@ -1408,10 +1406,10 @@ const Settings: React.FC = () => {
     setRifeInstallProgress(0);
     setRifeInstallMessage(
       repair
-        ? 'Repairing the complete RIFE Runtime...'
+        ? 'Repairing the complete RIFE Runtime…'
         : rifeRuntimeInfo?.installed
-        ? `Installing RIFE ${mpvRifeModel} model...`
-        : 'Preparing RIFE Runtime download...',
+        ? `Installing RIFE ${mpvRifeModel} model…`
+        : 'Preparing RIFE Runtime download…',
     );
 
     try {
@@ -1430,7 +1428,7 @@ const Settings: React.FC = () => {
     const profileLabel = RIFE_PREPARATION_PROFILE_LABELS[rifePreparationResolution];
     setRifePreparationStatus('preparing');
     setRifePreparationMessage(
-      `Preparing RIFE ${mpvRifeModel} for exact ${profileLabel} source frames...`,
+      `Preparing RIFE ${mpvRifeModel} for exact ${profileLabel} source frames…`,
     );
 
     try {
@@ -1459,7 +1457,7 @@ const Settings: React.FC = () => {
   const handleCancelRifePreparation = async () => {
     try {
       await window.electronAPI.rife.cancelEnginePreparation();
-      setRifePreparationMessage('Cancelling RIFE engine preparation...');
+      setRifePreparationMessage('Cancelling RIFE engine preparation…');
     } catch (error) {
       setRifePreparationStatus('error');
       setRifePreparationMessage(`Could not cancel RIFE engine preparation: ${errorMessage(error)}`);
@@ -1471,7 +1469,7 @@ const Settings: React.FC = () => {
       return;
     }
     setRifeCacheStatus('clearing');
-    setRifeCacheMessage('Clearing compiled RIFE engines...');
+    setRifeCacheMessage('Clearing compiled RIFE engines…');
     try {
       const cache = await window.electronAPI.rife.clearCache();
       setRifeCacheInfo(cache);
@@ -1493,7 +1491,7 @@ const Settings: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     setWhisperRuntimeStatus('testing');
-    setWhisperRuntimeMessage('Checking Whisper runtime...');
+    setWhisperRuntimeMessage('Checking Whisper runtime…');
 
     void window.electronAPI.subtitles.testRuntime()
       .then((runtime) => {
@@ -1517,7 +1515,7 @@ const Settings: React.FC = () => {
 
   const handleInstallWhisper = async () => {
     setWhisperInstallStatus('installing');
-    setWhisperInstallMessage(whisperRuntimeReady ? 'Repairing Whisper setup...' : 'Checking Whisper setup...');
+    setWhisperInstallMessage(whisperRuntimeReady ? 'Repairing Whisper setup…' : 'Checking Whisper setup…');
     console.log('[Settings][WhisperLive] Starting installation...');
 
     try {
@@ -1547,7 +1545,7 @@ const Settings: React.FC = () => {
       const output = await window.electronAPI.subtitles.installWhisperLive(pipIndexUrl || undefined);
       console.log('[Settings][WhisperLive] Installation finished:', output);
       setWhisperInstallStatus('success');
-      setWhisperInstallMessage('Verifying install...');
+      setWhisperInstallMessage('Verifying install…');
 
       try {
         const runtime = await window.electronAPI.subtitles.testRuntime(true);
@@ -1579,7 +1577,7 @@ const Settings: React.FC = () => {
 
   const handleTestWhisperRuntime = async () => {
     setWhisperRuntimeStatus('testing');
-    setWhisperRuntimeMessage('Checking Whisper runtime...');
+    setWhisperRuntimeMessage('Checking Whisper runtime…');
     console.log('[Settings][WhisperLive] Testing runtime...');
 
     try {
@@ -1609,7 +1607,7 @@ const Settings: React.FC = () => {
     }
 
     setSyncStatus('syncing');
-    setSyncMessage('Syncing...');
+    setSyncMessage('Syncing…');
 
     try {
       console.log('[Settings] Push: Starting sync to Trakt...');
@@ -1661,27 +1659,6 @@ const Settings: React.FC = () => {
     } catch (error) {
       console.error('Failed to toggle audio normalizer:', error);
     }
-  };
-
-  const handleInstallAudioNormalizer = async () => {
-    setAudioNormalizerInstallStatus('installing');
-    setAudioNormalizerInstallMessage('Preparing audio normalizer...');
-
-    try {
-      const message = await window.electronAPI.audioNormalizer.install();
-      setAudioNormalizerEnabled(true);
-      setAudioNormalizerInstallStatus('success');
-      setAudioNormalizerInstallMessage(message);
-    } catch (error) {
-      console.error('Failed to install audio normalizer:', error);
-      setAudioNormalizerInstallStatus('error');
-      setAudioNormalizerInstallMessage(`Audio normalizer needs attention: ${errorMessage(error)}`);
-    }
-
-    setTimeout(() => {
-      setAudioNormalizerInstallStatus('idle');
-      setAudioNormalizerInstallMessage(null);
-    }, 5000);
   };
 
   const handleAudioNormalizerPresetChange = async (preset: string) => {
@@ -1807,9 +1784,9 @@ const Settings: React.FC = () => {
         data-settings-page="providers"
         id="api-integrations"
       >
-        <h2><FiKey /> API Integrations</h2>
+        <h2><FiKey /> Metadata &amp; Sync</h2>
         <p className="settings-description">
-          Configure metadata and sync providers used throughout Streamee.
+          Services that supply titles, artwork, ratings, and watch history. Keys are stored in Windows Credential Manager.
         </p>
 
         <div className="settings-form settings-api-form">
@@ -1817,37 +1794,39 @@ const Settings: React.FC = () => {
             <div className="settings-api-copy">
               <h3>TMDB</h3>
               <p>
-                Powers the board, catalog, artwork, release dates, cast, and core metadata throughout Streamee.
+                Powers the Board, catalogs, artwork, release dates, cast, and most other metadata.
               </p>
-              <p>A personal key is optional; Streamee provides managed access when one is not configured.</p>
+              <p>A personal key is optional. Without one, Streamee uses its managed access.</p>
             </div>
 
             <div className="settings-api-controls">
               <div className="settings-field">
-                <label>TMDB API Key or Read Access Token</label>
+                <label htmlFor="tmdb-api-key">TMDB API key or read access token</label>
                 <input
+                  id="tmdb-api-key"
                   type="password"
                   value={tmdbApiKey}
                   onChange={(event) => setTmdbApiKey(event.target.value)}
-                  placeholder="Enter your TMDB credential"
+                  placeholder="Optional"
                   autoComplete="off"
                 />
                 <span className="settings-hint">
-                  Stored in Windows Credential Manager and sent only to TMDB. When configured, Streamee uses it first
-                  and automatically retries through the managed service if TMDB rejects it or the direct request fails.{' '}
+                  Stored in Windows Credential Manager and sent only to TMDB. Streamee tries your key first and
+                  falls back to managed access if TMDB rejects it.{' '}
                   <button
                     className="settings-inline-link"
                     onClick={() => openExternalLink(TMDB_API_URL)}
                     type="button"
                   >
-                    Get a TMDB credential
+                    Get a TMDB key
                   </button>
                 </span>
               </div>
 
               <div className="settings-field">
-                <label>Streaming Region</label>
+                <label htmlFor="tmdb-watch-region">Streaming region</label>
                 <input
+                  id="tmdb-watch-region"
                   type="text"
                   value={watchRegion}
                   onChange={(event) => setWatchRegion(
@@ -1855,9 +1834,10 @@ const Settings: React.FC = () => {
                   )}
                   maxLength={2}
                   placeholder={`Automatic (${detectedWatchRegion})`}
-                  aria-label="Streaming availability region"
-                  title={`Two-letter country code. Leave blank to use the system region (${detectedWatchRegion}).`}
                 />
+                <span className="settings-hint">
+                  Two-letter country code for where-to-watch results. Leave blank to use your system region ({detectedWatchRegion}).
+                </span>
               </div>
             </div>
           </div>
@@ -1872,26 +1852,28 @@ const Settings: React.FC = () => {
             <div className="settings-api-copy">
               <h3>OMDb</h3>
               <p>
-                Supplies IMDb scores and vote counts when the local IMDb dataset is disabled or has no matching title. OMDb results are cached locally for 24 hours; metadata scores remain available as labeled fallbacks.
+                Supplies IMDb scores when the local IMDb dataset is off or has no match. Results are cached for 24 hours.
               </p>
             </div>
 
             <div className="settings-field">
-              <label>OMDb API Key</label>
+              <label htmlFor="omdb-api-key">OMDb API key</label>
               <input
+                id="omdb-api-key"
                 type="password"
                 value={omdbApiKey}
                 onChange={(e) => setOmdbApiKey(e.target.value)}
-                placeholder="Enter your OMDb API key"
+                placeholder="Optional"
+                autoComplete="off"
               />
               <span className="settings-hint">
-                Your personal key is stored in Windows Credential Manager and sent only to OMDb. Get a key at{' '}
+                Stored in Windows Credential Manager and sent only to OMDb.{' '}
                 <button
                   className="settings-inline-link"
                   onClick={() => openExternalLink(OMDB_API_URL)}
                   type="button"
                 >
-                  {OMDB_API_URL}
+                  Get an OMDb key
                 </button>
               </span>
             </div>
@@ -1903,16 +1885,16 @@ const Settings: React.FC = () => {
             <div className="settings-api-copy">
               <h3>Trakt</h3>
               <p>
-                Handles watch history, watchlist sync, continue watching, board rows, and related recommendations.
+                Syncs watch history, your watchlist, and Continue Watching, and adds Board rows and recommendations.
               </p>
               <p>
-                Registration page:{' '}
+                No account yet?{' '}
                 <button
                   className="settings-inline-link"
                   onClick={() => openExternalLink(TRAKT_REGISTRATION_URL)}
                   type="button"
                 >
-                  {TRAKT_REGISTRATION_URL}
+                  Create a Trakt account
                 </button>
               </p>
             </div>
@@ -1929,75 +1911,18 @@ const Settings: React.FC = () => {
       </section>
 
       <section
-        className={`settings-section${activeCategoryId === 'integrations' ? ' is-visible' : ''}`}
-        data-settings-page="integrations"
-        id="optiflow"
-      >
-        <h2><FiZap /> OptiFlow <small>WIP</small></h2>
-        <p className="settings-description">
-          Experimental 2× interpolation using NVIDIA optical-flow hardware and Streamee&apos;s own
-          GPU shaders. Processes D3D11 NV12/P010, preserving the HDR signal. Quality and real-time
-          4K performance remain under validation. Frames with incompatible
-          dynamic HDR metadata are held instead of interpolated. No SDK import is required.
-        </p>
-
-        <div className="settings-form">
-          <div className="settings-runtime-card">
-            <div className="settings-runtime-copy">
-              <strong>Custom OptiFlow engine</strong>
-              <span>{optiflowRuntimeInfo?.ready ? 'Driver API and custom player available' : optiflowRuntimeInfo ? 'OptiFlow unavailable' : 'Checking OptiFlow availability'}</span>
-              <small>{optiflowRuntimeMessage}</small>
-            </div>
-          </div>
-
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Enable OptiFlow (WIP)</label>
-              <span className="settings-toggle-desc">
-                Uses the custom OptiFlow player on the next playback. Enabling it turns off RIFE
-                and SVP so only one interpolation system runs.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${mpvOptiflowEnabled ? 'active' : ''}`}
-              onClick={async () => {
-                const enabled = !mpvOptiflowEnabled;
-                if (!await handleOptiflowChange(enabled)) return;
-                if (enabled) {
-                  setMpvRifeEnabled(false);
-                  setSvpAutoStartEnabled(false);
-                  setSvpAutoRestartOnPlaylistChange(false);
-                  void window.electronAPI.stopSvp(svpExecutablePath).catch((error) => {
-                    console.warn('[Settings][OptiFlow] Could not stop SVP while enabling OptiFlow:', error);
-                  });
-                }
-              }}
-              aria-label="Toggle OptiFlow"
-              aria-pressed={mpvOptiflowEnabled}
-              disabled={!optiflowSettingLoaded || optiflowSaving || (!mpvOptiflowEnabled && !optiflowRuntimeInfo?.ready)}
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-          {optiflowSaveMessage && <p role="alert">{optiflowSaveMessage}</p>}
-          <OptiflowClockSettings />
-        </div>
-      </section>
-
-      <section
         className={`settings-section${activeCategoryId === 'providers' ? ' is-visible' : ''}`}
         data-settings-page="providers"
         id="content-discovery"
       >
         <h2><FiRadio /> Content Discovery</h2>
         <p className="settings-description">
-          Control which titles appear on the Board, in catalogs, and in title search results.
+          Choose which titles appear on the Board, in catalogs, and in search, and how release quality is shown on posters.
         </p>
 
         <div className="settings-form">
           <div className="settings-field">
-            <label htmlFor="discovery-content-mode">Discovery content</label>
+            <label htmlFor="discovery-content-mode">Titles to show</label>
             <select
               id="discovery-content-mode"
               className="settings-select"
@@ -2011,15 +1936,15 @@ const Settings: React.FC = () => {
               <option value="exclude-anime">Exclude anime</option>
             </select>
             <span className="settings-hint">
-              Anime means Japanese-language animation. Watchlist, Continue Watching, and watched history remain visible.
+              Anime means Japanese-language animation. Your watchlist, Continue Watching, and history always show every title.
             </span>
           </div>
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Release-quality badges</label>
+              <label>Release quality badges</label>
               <span className="settings-toggle-desc">
-                Shows the highest quality found by xREL, srrDB, or your configured add-ons on movie and series posters.
+                Shows the best known release quality on posters, using xREL, srrDB, and your add-ons.
               </span>
             </div>
             <button
@@ -2054,7 +1979,7 @@ const Settings: React.FC = () => {
                   <option value="german">German-tagged only</option>
                 </select>
                 <span className="settings-hint">
-                  Language tags come from each provider and the release name. Any language also includes releases without a reliable tag.
+                  Tags come from each provider and the release name. Any language also includes untagged releases.
                 </span>
               </div>
 
@@ -2068,551 +1993,196 @@ const Settings: React.FC = () => {
                     event.target.value === 'minimal' ? 'minimal' : 'all',
                   )}
                 >
-                  <option value="all">Show every recognized quality</option>
-                  <option value="minimal">Only notable releases</option>
+                  <option value="all">Every recognized quality</option>
+                  <option value="minimal">Notable releases only</option>
                 </select>
                 <span className="settings-hint">
-                  Minimal mode shows early copies, WEB releases, HDR/Dolby Vision, and 4K tiers while hiding routine SD, 720p, and 1080p badges.
+                  Notable releases only shows early copies, WEB, HDR, Dolby Vision, and 4K. It hides routine SD, 720p, and 1080p badges.
                 </span>
               </div>
 
-              <div className="xrel-status-card">
-                <div className="xrel-status-header">
-                  <div className="xrel-status-heading">
-                    <span className="xrel-status-title">Release index</span>
-                    <span className="xrel-status-subtitle">Cached locally and refreshed in the background</span>
-                  </div>
-                  <span className={`settings-port-test-badge ${xrelSnapshot.online && !xrelSnapshot.lastError ? 'ok' : 'fail'}`}>
-                    {!xrelSnapshot.online
-                      ? 'Offline'
-                      : xrelSnapshot.isRefreshing
-                        ? 'Refreshing'
-                        : xrelSnapshot.isLookingUp
-                          ? 'Looking up title'
-                          : xrelSnapshot.lastError
-                            ? 'Issue'
-                            : 'Ready'}
+              <details className="settings-advanced xrel-status-details">
+                <summary>
+                  <span>
+                    Release index status
+                    <small>
+                      {`${xrelSnapshot.indexedTitles.toLocaleString()} titles matched · ${!xrelSnapshot.online
+                        ? 'Offline'
+                        : xrelSnapshot.lastError
+                          ? 'Needs attention'
+                          : xrelSnapshot.backgroundPaused
+                            ? 'Queue paused'
+                            : 'Refreshes in the background'}`}
+                    </small>
                   </span>
-                </div>
-                <div className="xrel-status-metrics">
-                  <div className="xrel-status-metric">
-                    <span>Sources</span>
-                    <strong>xREL + srrDB + add-ons</strong>
-                  </div>
-                  <div className="xrel-status-metric">
-                    <span>Titles with release matches</span>
-                    <strong>{xrelSnapshot.indexedTitles.toLocaleString()}</strong>
-                    <small>{xrelSnapshot.preciseTitles.toLocaleString()} precisely verified</small>
-                  </div>
-                  <div className="xrel-status-metric">
-                    <span>Last xREL feed refresh</span>
-                    <strong>{xrelSnapshot.fetchedAt ? new Date(xrelSnapshot.fetchedAt).toLocaleString() : 'Not yet'}</strong>
-                  </div>
-                  <div className="xrel-status-metric">
-                    <span>xREL quota</span>
-                    <strong>
-                      {xrelSnapshot.rateRemaining !== null && xrelSnapshot.rateLimit !== null
-                        ? `${xrelSnapshot.rateRemaining} / ${xrelSnapshot.rateLimit}`
-                        : 'Available after first request'}
-                    </strong>
-                    <small>{xrelSnapshot.xrelRequestsThisHour} Streamee calls in this window</small>
-                  </div>
-                </div>
-                <div className="xrel-queue-row">
-                  <div className="xrel-queue-heading">
-                    <span>Poster queue</span>
-                    <small>Visible uncached posters are filled gradually</small>
-                  </div>
-                  <div className="xrel-queue-stats">
-                    <span className="xrel-queue-chip">
-                      <strong>{xrelSnapshot.backgroundQueued}</strong> queued
-                    </span>
-                    <span className={`xrel-queue-chip ${xrelSnapshot.backgroundProcessing ? 'is-active' : ''}`}>
-                      {xrelSnapshot.backgroundPaused
-                        ? 'Paused'
-                        : xrelSnapshot.backgroundProcessing
-                          ? 'Processing'
-                          : 'Idle'}
-                    </span>
-                    <span className="xrel-queue-chip">
-                      <strong>{xrelSnapshot.backgroundCompletedThisHour}</strong> completed this hour
-                    </span>
-                    <span className="xrel-queue-chip">
-                      <strong>{xrelSnapshot.backgroundRequestsThisHour} / {xrelSnapshot.backgroundHourlyLimit}</strong> hourly budget
-                    </span>
-                    <span className="xrel-queue-chip">
-                      <strong>{Math.ceil(xrelSnapshot.backgroundNextDelayMs / 1000)}s</strong> cadence
+                  <FiChevronDown />
+                </summary>
+                <div className="xrel-status-card">
+                  <div className="xrel-status-header">
+                    <div className="xrel-status-heading">
+                      <span className="xrel-status-title">Release index</span>
+                      <span className="xrel-status-subtitle">Cached locally and refreshed in the background</span>
+                    </div>
+                    <span className={`settings-port-test-badge ${xrelSnapshot.online && !xrelSnapshot.lastError ? 'ok' : 'fail'}`}>
+                      {!xrelSnapshot.online
+                        ? 'Offline'
+                        : xrelSnapshot.isRefreshing
+                          ? 'Refreshing'
+                          : xrelSnapshot.isLookingUp
+                            ? 'Looking up title'
+                            : xrelSnapshot.lastError
+                              ? 'Issue'
+                              : 'Ready'}
                     </span>
                   </div>
-                  <button
-                    className="settings-btn xrel-queue-toggle"
-                    onClick={() => setXrelBackgroundLookupsPaused(!xrelSnapshot.backgroundPaused)}
-                    type="button"
-                  >
-                    {xrelSnapshot.backgroundPaused ? 'Resume queue' : 'Pause queue'}
-                  </button>
-                </div>
-                <div className="xrel-queue-row">
-                  <div className="xrel-queue-heading">
-                    <span>srrDB enrichment</span>
-                    <small>Prioritizes library titles, weak matches, and recent upgrades</small>
+                  <div className="xrel-status-metrics">
+                    <div className="xrel-status-metric">
+                      <span>Sources</span>
+                      <strong>xREL + srrDB + add-ons</strong>
+                    </div>
+                    <div className="xrel-status-metric">
+                      <span>Titles with release matches</span>
+                      <strong>{xrelSnapshot.indexedTitles.toLocaleString()}</strong>
+                      <small>{xrelSnapshot.preciseTitles.toLocaleString()} precisely verified</small>
+                    </div>
+                    <div className="xrel-status-metric">
+                      <span>Last xREL feed refresh</span>
+                      <strong>{xrelSnapshot.fetchedAt ? new Date(xrelSnapshot.fetchedAt).toLocaleString() : 'Not yet'}</strong>
+                    </div>
+                    <div className="xrel-status-metric">
+                      <span>xREL quota</span>
+                      <strong>
+                        {xrelSnapshot.rateRemaining !== null && xrelSnapshot.rateLimit !== null
+                          ? `${xrelSnapshot.rateRemaining} / ${xrelSnapshot.rateLimit}`
+                          : 'Available after first request'}
+                      </strong>
+                      <small>{xrelSnapshot.xrelRequestsThisHour} Streamee calls in this window</small>
+                    </div>
                   </div>
-                  <div className="xrel-queue-stats">
-                    <span className="xrel-queue-chip">
-                      <strong>{xrelSnapshot.srrdbBackgroundQueued}</strong> queued
-                    </span>
-                    <span className={`xrel-queue-chip ${xrelSnapshot.srrdbBackgroundProcessing ? 'is-active' : ''}`}>
-                      {xrelSnapshot.backgroundPaused
-                        ? 'Paused'
-                        : xrelSnapshot.srrdbCooldownUntil > Date.now()
-                          ? 'Cooling down'
-                          : xrelSnapshot.srrdbBackgroundProcessing
+                  <div className="xrel-queue-row">
+                    <div className="xrel-queue-heading">
+                      <span>Poster queue</span>
+                      <small>Visible uncached posters are filled gradually</small>
+                    </div>
+                    <div className="xrel-queue-stats">
+                      <span className="xrel-queue-chip">
+                        <strong>{xrelSnapshot.backgroundQueued}</strong> queued
+                      </span>
+                      <span className={`xrel-queue-chip ${xrelSnapshot.backgroundProcessing ? 'is-active' : ''}`}>
+                        {xrelSnapshot.backgroundPaused
+                          ? 'Paused'
+                          : xrelSnapshot.backgroundProcessing
                             ? 'Processing'
                             : 'Idle'}
-                    </span>
-                    <span className="xrel-queue-chip">
-                      <strong>{xrelSnapshot.srrdbCompletedThisHour}</strong> completed this hour
-                    </span>
-                    <span className="xrel-queue-chip">
-                      <strong>{xrelSnapshot.srrdbRequestsThisHour} / {xrelSnapshot.srrdbHourlyLimit}</strong> hourly budget
-                    </span>
-                    <span className="xrel-queue-chip">
-                      <strong>5s</strong> cadence
-                    </span>
-                  </div>
-                </div>
-                {xrelSnapshot.rateResetAt && xrelSnapshot.rateRemaining === 0 && (
-                  <span className="xrel-status-notice">
-                    Resets {new Date(xrelSnapshot.rateResetAt).toLocaleString()}.
-                  </span>
-                )}
-                {xrelSnapshot.lastError && (
-                  <span className="settings-test-error">{xrelSnapshot.lastError}</span>
-                )}
-                {xrelSnapshot.srrdbLastError && (
-                  <span className="xrel-status-notice is-warning">
-                    srrDB enrichment is temporarily unavailable; xREL remains active.
-                    {xrelSnapshot.srrdbCooldownUntil > Date.now()
-                      ? ` Retrying after ${new Date(xrelSnapshot.srrdbCooldownUntil).toLocaleTimeString()}.`
-                      : ''}
-                  </span>
-                )}
-                <div className="xrel-status-footer">
-                  <span>
-                    xREL discovers poster matches. srrDB selectively improves weak matches and checks recent releases every 30 minutes. Configured add-ons rotate through unique Trending and Popular titles when their saved check is stale; titles already at 4K or better are skipped. xREL poster lookups preserve {xrelSnapshot.backgroundQuotaReserve} requests.
-                  </span>
-                  <div className="xrel-status-actions">
+                      </span>
+                      <span className="xrel-queue-chip">
+                        <strong>{xrelSnapshot.backgroundCompletedThisHour}</strong> completed this hour
+                      </span>
+                      <span className="xrel-queue-chip">
+                        <strong>{xrelSnapshot.backgroundRequestsThisHour} / {xrelSnapshot.backgroundHourlyLimit}</strong> hourly budget
+                      </span>
+                      <span className="xrel-queue-chip">
+                        <strong>{Math.ceil(xrelSnapshot.backgroundNextDelayMs / 1000)}s</strong> cadence
+                      </span>
+                    </div>
                     <button
-                      className="settings-btn settings-btn-test"
-                      onClick={() => {
-                        void refreshXrelReleaseQualities(true);
-                        void refreshSrrdbReleaseQualities(true);
-                      }}
-                      disabled={!xrelSnapshot.online || xrelSnapshot.isRefreshing}
+                      className="settings-btn xrel-queue-toggle"
+                      onClick={() => setXrelBackgroundLookupsPaused(!xrelSnapshot.backgroundPaused)}
                       type="button"
                     >
-                      {xrelSnapshot.isRefreshing ? 'Refreshing...' : 'Refresh feeds'}
-                    </button>
-                    <button
-                      className="settings-btn"
-                      onClick={() => clearXrelReleaseCache(true)}
-                      disabled={!xrelSnapshot.online || xrelSnapshot.isRefreshing}
-                      type="button"
-                    >
-                      Clear &amp; rebuild
+                      {xrelSnapshot.backgroundPaused ? 'Resume queue' : 'Pause queue'}
                     </button>
                   </div>
+                  <div className="xrel-queue-row">
+                    <div className="xrel-queue-heading">
+                      <span>srrDB enrichment</span>
+                      <small>Prioritizes library titles, weak matches, and recent upgrades</small>
+                    </div>
+                    <div className="xrel-queue-stats">
+                      <span className="xrel-queue-chip">
+                        <strong>{xrelSnapshot.srrdbBackgroundQueued}</strong> queued
+                      </span>
+                      <span className={`xrel-queue-chip ${xrelSnapshot.srrdbBackgroundProcessing ? 'is-active' : ''}`}>
+                        {xrelSnapshot.backgroundPaused
+                          ? 'Paused'
+                          : xrelSnapshot.srrdbCooldownUntil > Date.now()
+                            ? 'Cooling down'
+                            : xrelSnapshot.srrdbBackgroundProcessing
+                              ? 'Processing'
+                              : 'Idle'}
+                      </span>
+                      <span className="xrel-queue-chip">
+                        <strong>{xrelSnapshot.srrdbCompletedThisHour}</strong> completed this hour
+                      </span>
+                      <span className="xrel-queue-chip">
+                        <strong>{xrelSnapshot.srrdbRequestsThisHour} / {xrelSnapshot.srrdbHourlyLimit}</strong> hourly budget
+                      </span>
+                      <span className="xrel-queue-chip">
+                        <strong>5s</strong> cadence
+                      </span>
+                    </div>
+                  </div>
+                  {xrelSnapshot.rateResetAt && xrelSnapshot.rateRemaining === 0 && (
+                    <span className="xrel-status-notice">
+                      Resets {new Date(xrelSnapshot.rateResetAt).toLocaleString()}.
+                    </span>
+                  )}
+                  {xrelSnapshot.lastError && (
+                    <span className="settings-test-error">{xrelSnapshot.lastError}</span>
+                  )}
+                  {xrelSnapshot.srrdbLastError && (
+                    <span className="xrel-status-notice is-warning">
+                      srrDB enrichment is temporarily unavailable; xREL remains active.
+                      {xrelSnapshot.srrdbCooldownUntil > Date.now()
+                        ? ` Retrying after ${new Date(xrelSnapshot.srrdbCooldownUntil).toLocaleTimeString()}.`
+                        : ''}
+                    </span>
+                  )}
+                  <div className="xrel-status-footer">
+                    <span>
+                      xREL finds poster matches. srrDB improves weak matches and checks recent releases every 30 minutes. Add-ons recheck Trending and Popular titles when their saved result is stale, and skip titles already at 4K. Poster lookups keep {xrelSnapshot.backgroundQuotaReserve} xREL requests in reserve.
+                    </span>
+                    <div className="xrel-status-actions">
+                      <button
+                        className="settings-btn settings-btn-test"
+                        onClick={() => {
+                          void refreshXrelReleaseQualities(true);
+                          void refreshSrrdbReleaseQualities(true);
+                        }}
+                        disabled={!xrelSnapshot.online || xrelSnapshot.isRefreshing}
+                        type="button"
+                      >
+                        {xrelSnapshot.isRefreshing ? 'Refreshing…' : 'Refresh feeds'}
+                      </button>
+                      <button
+                        className="settings-btn"
+                        onClick={() => clearXrelReleaseCache(true)}
+                        disabled={!xrelSnapshot.online || xrelSnapshot.isRefreshing}
+                        type="button"
+                      >
+                        Clear &amp; rebuild
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </details>
             </>
           )}
         </div>
       </section>
 
       <section
-        className={`settings-section${activeCategoryId === 'subtitles' ? ' is-visible' : ''}`}
-        data-settings-page="subtitles"
-        id="subtitle-assist"
+        className={`settings-section${activeCategoryId === 'streamee-addon' ? ' is-visible' : ''}`}
+        data-settings-page="streamee-addon"
+        id="streamee-addon"
       >
-        <h2><FiFileText /> Subtitle Assist</h2>
+        <h2><FiPackage /> Add-on Library</h2>
         <p className="settings-description">
-          WhisperLive streams audio to a local transcription server in real time, generating subtitles as playback progresses — no need to wait for the full file to download.
+          Install source add-ons, choose the Board catalog, and set the order Streamee tries add-ons in.
         </p>
 
         <div className="settings-form">
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Auto-generate subtitles when none are available</label>
-              <span className="settings-toggle-desc">
-                When enabled, Streamee will transcribe the current stream with WhisperLive if MPV cannot find a subtitle track.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${subtitleAutoFallback ? 'active' : ''}`}
-              onClick={() => setSubtitleAutoFallback((prev) => !prev)}
-              aria-label="Toggle automatic subtitle generation"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-field">
-            <label>Preferred subtitle language</label>
-            <select
-              className="settings-select"
-              value={preferredSubtitleLanguage}
-              onChange={(e) => setPreferredSubtitleLanguage(e.target.value as PreferredMediaLanguage)}
-            >
-              {PREFERRED_MEDIA_LANGUAGE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <span className="settings-hint">
-              MPV will prefer this language when choosing embedded or nearby subtitle tracks. Original follows the movie or show's TMDB language.
-            </span>
-          </div>
-
-          <div className="settings-field">
-            <label>Preferred audio language</label>
-            <select
-              className="settings-select"
-              value={preferredAudioLanguage}
-              onChange={(e) => setPreferredAudioLanguage(e.target.value as PreferredMediaLanguage)}
-            >
-              {PREFERRED_MEDIA_LANGUAGE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <span className="settings-hint">
-              MPV will prefer this language when choosing an audio track. Original follows the movie or show's TMDB language.
-            </span>
-          </div>
-
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Prefer .SRT subtitles</label>
-              <span className="settings-toggle-desc">
-                Chooses a matching-language SRT track first. With SDH preference also enabled, an SRT track marked SDH has top priority.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${preferSrtSubtitles ? 'active' : ''}`}
-              onClick={() => setPreferSrtSubtitles((prev) => !prev)}
-              aria-label="Toggle SRT subtitle preference"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Prefer SDH subtitles</label>
-              <span className="settings-toggle-desc">
-                Chooses subtitles marked for deaf or hard-of-hearing viewers when a matching language track is available.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${preferSdhSubtitles ? 'active' : ''}`}
-              onClick={() => setPreferSdhSubtitles((prev) => !prev)}
-              aria-label="Toggle SDH subtitle preference"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-advanced-grid settings-always-visible">
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Always use WhisperLive even when subtitles exist</label>
-              <span className="settings-toggle-desc">
-                Force transcription for every playback, even when embedded subtitles are present.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${subtitleAlwaysUseWhisper ? 'active' : ''}`}
-              onClick={() => setSubtitleAlwaysUseWhisper((prev) => !prev)}
-              aria-label="Toggle always use WhisperLive"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-field">
-            <label>Whisper device mode</label>
-            <select
-              className="settings-select"
-              value={whisperDeviceMode}
-              onChange={(e) => setWhisperDeviceMode(e.target.value as WhisperDeviceMode)}
-            >
-              <option value="auto">Auto detect GPU (recommended)</option>
-              <option value="cpu">CPU only</option>
-              <option value="cuda">CUDA / GPU</option>
-            </select>
-            <span className="settings-hint">
-              Auto will use CUDA when a compatible GPU is available, otherwise it falls back to CPU.
-            </span>
-          </div>
-
-          <div className="settings-field">
-            <label>Whisper model</label>
-            <select
-              className="settings-select"
-              value={whisperModel}
-              onChange={(e) => setWhisperModel(e.target.value as WhisperModel)}
-            >
-              <option value="tiny">tiny</option>
-              <option value="base">base</option>
-              <option value="small">small</option>
-              <option value="medium">medium</option>
-              <option value="turbo">Turbo — recommended for live subtitles</option>
-              <option value="large-v3">Large v3 — highest local accuracy</option>
-            </select>
-            <span className="settings-hint">
-              Turbo gives near-Large-v3 accuracy with substantially lower subtitle delay. Large v3 remains available when maximum accuracy matters more than latency.
-            </span>
-          </div>
-
-          <div className="settings-field">
-            <label>pip mirror URL (optional)</label>
-            <input
-              type="text"
-              value={pipIndexUrl}
-              onChange={(e) => setPipIndexUrl(e.target.value)}
-              placeholder="e.g. https://pypi.tuna.tsinghua.edu.cn/simple"
-            />
-            <span className="settings-hint">
-              Used with <code>pip install -i &lt;url&gt;</code>. Leave empty to use the default PyPI index.
-            </span>
-          </div>
-
-          <RuntimeInstallerPanel
-            title="Whisper Runtime"
-            description="Local speech-to-text components for live subtitle generation."
-            detail="Requires ffmpeg on PATH. The selected model loads on first use."
-            message={whisperInstallMessage || whisperRuntimeMessage}
-            ready={whisperRuntimeReady === true}
-            installing={whisperInstallStatus === 'installing' || whisperRuntimeStatus === 'testing'}
-            error={whisperInstallStatus === 'error' || whisperRuntimeStatus === 'error'}
-            busyLabel={whisperRuntimeStatus === 'testing' ? 'Checking' : 'Installing'}
-            progressLabel={whisperRuntimeStatus === 'testing' ? 'Verifying runtime...' : whisperInstallMessage || 'Installing components...'}
-          >
-            <button
-              className="settings-btn settings-btn-test"
-              onClick={handleInstallWhisper}
-              disabled={whisperInstallStatus === 'installing'}
-              type="button"
-            >
-              {whisperInstallStatus === 'installing' && 'Installing...'}
-              {whisperInstallStatus !== 'installing' && whisperRuntimeReady && <><FiRefreshCw /> Repair Whisper</>}
-              {whisperInstallStatus !== 'installing' && !whisperRuntimeReady && <><FiDownload /> Install Whisper</>}
-            </button>
-            <button
-              className="settings-btn settings-btn-test"
-              onClick={handleTestWhisperRuntime}
-              disabled={whisperRuntimeStatus === 'testing' || whisperInstallStatus === 'installing'}
-              type="button"
-            >
-              {whisperRuntimeStatus === 'testing' ? 'Testing...' : <><FiCpu /> Test runtime</>}
-            </button>
-          </RuntimeInstallerPanel>
-            </div>
-        </div>
-      </section>
-
-      <section
-        className={`settings-section${activeCategoryId === 'network-storage' ? ' is-visible' : ''}`}
-        data-settings-page="network-storage"
-        id="remote-control"
-      >
-        <h2><FiWifi /> Remote Control</h2>
-        <p className="settings-description">
-          Control the active MPV session from a phone on the same local network. The remote can be saved to the phone&apos;s Home Screen for quick access.
-        </p>
-
-        <div className="settings-form">
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Enable phone remote</label>
-              <span className="settings-toggle-desc">
-                Starts a small local web server for playback, MPV and Windows volume, HDR, SVP, and Audio Normalizer controls.
-              </span>
-              <span className="settings-hint">
-                Only enable this on a trusted home network. Devices on the same network can control playback while it is on.
-              </span>
-              <span className="settings-hint">
-                If Windows Firewall asks, allow Streamee on private networks so your phone can connect.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${remoteControlEnabled ? 'active' : ''}`}
-              onClick={() => {
-                setRemoteControlStatus('starting');
-                setRemoteControlEnabled((previous) => !previous);
-              }}
-              aria-label="Toggle phone remote"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-field">
-            <label>Remote port</label>
-            <input
-              type="number"
-              min="1024"
-              max="65535"
-              step="1"
-              value={remoteControlPort}
-              onChange={(event) => {
-                const value = Number(event.target.value);
-                setRemoteControlPort(Number.isFinite(value) ? Math.min(65535, Math.max(1024, value)) : DEFAULT_REMOTE_CONTROL_PORT);
-              }}
-            />
-            <span className="settings-hint">
-              Default: {DEFAULT_REMOTE_CONTROL_PORT}. Change this if another local service already uses the port.
-            </span>
-          </div>
-
-          <div className="settings-field">
-            <label>Phone URL</label>
-            <div className="settings-folder-input">
-              <input
-                type="text"
-                value={remoteControlInfo?.lan_url || `http://your-pc:${remoteControlPort}`}
-                readOnly
-                aria-label="Phone remote URL"
-              />
-              <button
-                className="settings-btn-folder"
-                onClick={() => {
-                  const url = remoteControlInfo?.lan_url;
-                  if (!url) return;
-                  void navigator.clipboard.writeText(url).then(() => {
-                    setRemoteControlMessage('Remote URL copied.');
-                    setRemoteControlStatus('success');
-                  }).catch((error) => {
-                    setRemoteControlMessage(`Could not copy URL: ${errorMessage(error)}`);
-                    setRemoteControlStatus('error');
-                  });
-                }}
-                disabled={!remoteControlInfo?.running}
-                type="button"
-                aria-label="Copy phone remote URL"
-                title="Copy phone remote URL"
-              >
-                <FiCopy />
-              </button>
-            </div>
-            <span className="settings-hint">
-              Open this URL on your phone, then use the browser&apos;s Add to Home Screen action. The browser bar remains because a local HTTP address cannot be installed as a trusted standalone PWA.
-            </span>
-          </div>
-
-          <div className="settings-actions settings-actions-wrap">
-            <button
-              className={`settings-btn settings-btn-test ${remoteControlStatus}`}
-              onClick={() => remoteControlInfo?.lan_url && openExternalLink(remoteControlInfo.lan_url)}
-              disabled={!remoteControlInfo?.running}
-              type="button"
-            >
-              <FiExternalLink /> Open Remote
-            </button>
-            {remoteControlMessage && (
-              <span className="settings-sync-message">{remoteControlMessage}</span>
-            )}
-          </div>
-        </div>
-      </section>
-
-      <section
-        className={`settings-section${activeCategoryId === 'playback' ? ' is-visible' : ''}`}
-        data-settings-page="playback"
-        id="audio-normalizer"
-      >
-        <h2><FiVolume2 /> Audio Normalizer</h2>
-        <p className="settings-description">
-          Enable the realtime loudness rider, switch presets quickly, and open the full debug panel for live telemetry and tuning.
-        </p>
-
-        <div className="settings-form">
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Realtime audio normalizer</label>
-              <span className="settings-toggle-desc">
-                Uses MPV loudness telemetry to apply a separate rider gain without touching the player volume control.
-              </span>
-              <span className="settings-hint">
-                {audioNormalizerEnabled ? 'Normalizer on' : 'Normalizer off'}
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${audioNormalizerEnabled ? 'active' : ''}`}
-              onClick={handleToggleAudioNormalizer}
-              aria-label="Toggle audio normalizer"
-              type="button"
-            >
-              <span className="toggle-slider" />
-              </button>
-            </div>
-
-          <div className="settings-field">
-            <label>Strength</label>
-            <div className="settings-control-row">
-              <select
-                className="settings-select"
-                value={audioNormalizerPreset}
-                onChange={(e) => void handleAudioNormalizerPresetChange(e.target.value)}
-              >
-                {NORMALIZER_PRESET_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="settings-btn settings-btn-test"
-                onClick={() => {
-                  void openAudioNormalizerWindow().catch((error) => {
-                    console.error('[AudioNormalizer] Failed to open tuner window:', error);
-                  });
-                }}
-                type="button"
-              >
-                Open tuner
-              </button>
-            </div>
-            <span className="settings-hint">
-              How aggressively Streamee balances quiet and loud scenes.
-            </span>
-          </div>
-
-          <div className="settings-advanced-grid settings-always-visible">
-              <div className="settings-actions settings-actions-wrap">
-                <button
-                  className={`settings-btn settings-btn-test ${audioNormalizerInstallStatus}`}
-                  onClick={handleInstallAudioNormalizer}
-                  disabled={audioNormalizerInstallStatus === 'installing'}
-                  type="button"
-                >
-                  {audioNormalizerInstallStatus === 'installing' && 'Preparing...'}
-                  {audioNormalizerInstallStatus === 'success' && <><FiCheck /> Enabled</>}
-                  {audioNormalizerInstallStatus === 'error' && <><FiX /> Failed</>}
-                  {audioNormalizerInstallStatus === 'idle' && <><FiDownload /> Enable Audio Normalizer</>}
-                </button>
-                {audioNormalizerInstallMessage && (
-                  <span className="settings-sync-message">{audioNormalizerInstallMessage}</span>
-                )}
-              </div>
-            </div>
+          <AddonSettings />
         </div>
       </section>
 
@@ -2623,21 +2193,22 @@ const Settings: React.FC = () => {
       >
         <h2><FiMonitor /> Video Processing</h2>
         <p className="settings-description">
-          Choose how Streamee scales, sharpens, cleans, and maps video when a new MPV session starts.
+          Scaling, HDR, cleanup, and screen fit. Changes apply the next time playback starts.
         </p>
 
         <div className="settings-form">
           <div className="video-processing-group">
             <div className="video-processing-group-header">
               <span>
-                <strong>Scale &amp; interpolate</strong>
-                <small>{videoUpscaler === 'rtx-vsr' ? 'RTX VSR' : videoUpscaler === 'ssim-superres' ? 'SSimSuperRes' : 'FSR'} · playback pipeline</small>
+                <strong>Scaling</strong>
+                <small>{videoUpscaler === 'rtx-vsr' ? 'RTX VSR' : videoUpscaler === 'ssim-superres' ? 'SSimSuperRes' : 'FSR'}</small>
               </span>
             </div>
             <div className="settings-advanced-grid">
           <div className="settings-field">
-            <label>Upscaler</label>
+            <label htmlFor="video-upscaler">Upscaler</label>
             <select
+              id="video-upscaler"
               className="settings-select"
               value={videoUpscaler}
               onChange={(e) => setVideoUpscaler(e.target.value as VideoUpscaler)}
@@ -2647,7 +2218,7 @@ const Settings: React.FC = () => {
               <option value="fsr">FSR</option>
             </select>
             <span className="settings-hint">
-              Choose the primary scaling method for new MPV sessions.
+              The method MPV uses to scale video to your display.
             </span>
           </div>
 
@@ -2655,7 +2226,7 @@ const Settings: React.FC = () => {
             <div className="settings-toggle-info">
               <label>Run RTX VSR before SVP</label>
               <span className="settings-toggle-desc">
-                For 1440p-or-lower sources, upscales the original frames before interpolation, reducing VSR frame processing but increasing SVP resolution and load. Applies from the next playback session.
+                For sources at 1440p or lower, upscales before SVP interpolates. VSR does less work, but SVP works at a higher resolution. RTX VSR only.
               </span>
             </div>
             <button
@@ -2675,15 +2246,15 @@ const Settings: React.FC = () => {
             <div className="video-processing-group-header">
               <span>
                 <strong>HDR</strong>
-                <small>{mpvAutoHdrEnabled ? 'Automatic display HDR' : 'Display HDR stays unchanged'} · {mpvRtxHdrEnabled ? 'SDR conversion on' : 'SDR conversion off'}</small>
+                <small>{mpvAutoHdrEnabled ? 'Automatic Windows HDR' : 'Windows HDR unchanged'} · {mpvRtxHdrEnabled ? 'SDR-to-HDR on' : 'SDR-to-HDR off'}</small>
               </span>
             </div>
             <div className="settings-advanced-grid">
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Auto-enable Windows HDR for HDR or Dolby Vision</label>
+              <label>Turn on Windows HDR for HDR content</label>
               <span className="settings-toggle-desc">
-                Detects HDR/DV release tags before MPV starts, then enables HDR only on the playback monitor.
+                Detects HDR and Dolby Vision tags before MPV starts, then turns on HDR for the playback monitor only.
               </span>
             </div>
             <button
@@ -2700,7 +2271,7 @@ const Settings: React.FC = () => {
             <div className="settings-toggle-info">
               <label>Turn off Windows HDR when MPV exits</label>
               <span className="settings-toggle-desc">
-                Applies to Auto HDR and the Plex HDR button, including when Windows HDR was already enabled before playback.
+                Applies to automatic HDR and the player HDR button, even if Windows HDR was already on before playback.
               </span>
             </div>
             <button
@@ -2715,9 +2286,9 @@ const Settings: React.FC = () => {
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Enable RTX Video HDR for MPV</label>
+              <label>RTX Video HDR</label>
               <span className="settings-toggle-desc">
-                Converts SDR video to HDR with NVIDIA RTX Video when Windows HDR and an HDR display are active.
+                Converts SDR video to HDR with NVIDIA RTX Video. Needs an HDR display with Windows HDR on.
               </span>
             </div>
             <button
@@ -2732,9 +2303,9 @@ const Settings: React.FC = () => {
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Set MPV contrast to 15% for HDR</label>
+              <label>Boost contrast with RTX Video HDR</label>
               <span className="settings-toggle-desc">
-                Applies MPV contrast 15 only when RTX Video HDR for MPV is enabled, leaving normal SDR playback unchanged.
+                Sets MPV contrast to 15 while RTX Video HDR is on. Normal SDR playback is not changed.
               </span>
             </div>
             <button
@@ -2753,15 +2324,15 @@ const Settings: React.FC = () => {
             <div className="video-processing-group-header">
               <span>
                 <strong>Picture cleanup</strong>
-                <small>{[mpvSharpenEnabled, mpvDenoiseEnabled, mpvDebandEnabled].filter(Boolean).length} of 3 enhancements enabled</small>
+                <small>{[mpvSharpenEnabled, mpvDenoiseEnabled, mpvDebandEnabled].filter(Boolean).length} of 3 filters on by default</small>
               </span>
             </div>
             <div className="settings-advanced-grid">
           <div className="settings-combined-setting">
             <div className="settings-toggle-info">
-              <label>Enable sharpener by default</label>
+              <label>Sharpening</label>
               <span className="settings-toggle-desc">
-                Starts each new season with the selected sharpener. Player menu changes carry through the remaining episodes in that season.
+                Default for each new season. Changes in the player menu carry over to the rest of that season.
               </span>
             </div>
             <div className="settings-control-row">
@@ -2791,9 +2362,9 @@ const Settings: React.FC = () => {
 
           <div className="settings-combined-setting">
             <div className="settings-toggle-info">
-              <label>Enable denoiser by default</label>
+              <label>Denoising</label>
               <span className="settings-toggle-desc">
-                Starts each new season with Streamee&apos;s bilateral denoiser. Player menu changes carry through the remaining episodes in that season.
+                Bilateral noise reduction. Default for each new season, and player menu changes carry over to the rest of that season.
               </span>
             </div>
             <div className="settings-control-row">
@@ -2821,9 +2392,9 @@ const Settings: React.FC = () => {
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Enable debanding by default</label>
+              <label>Debanding</label>
               <span className="settings-toggle-desc">
-                Reduces visible color banding with MPV&apos;s deband pass. Applies from the next playback session.
+                Smooths visible color banding in gradients such as skies and shadows.
               </span>
             </div>
             <button
@@ -2842,24 +2413,24 @@ const Settings: React.FC = () => {
             <div className="video-processing-group-header">
               <span>
                 <strong>Screen fit</strong>
-                <small>{mpvSmartUltrawideFillMode === 'off' ? 'Black bar fill off' : mpvSmartUltrawideFillMode === 'efficient' ? 'Efficient black bar fill' : 'Dynamic black bar fill'} · {mpvBlackBarLightingEnabled ? 'lighting on' : 'lighting off'}</small>
+                <small>{mpvSmartUltrawideFillMode === 'off' ? 'Black bar fill off' : mpvSmartUltrawideFillMode === 'efficient' ? 'Efficient black bar fill' : 'Dynamic black bar fill'} · {mpvBlackBarLightingEnabled ? 'Lighting on' : 'Lighting off'}</small>
               </span>
             </div>
             <div className="settings-advanced-grid">
           <div className="settings-field">
-            <label>Smart Black Bar Fill</label>
+            <label htmlFor="smart-black-bar-fill">Smart black bar fill</label>
             <select
+              id="smart-black-bar-fill"
               className="settings-select"
               value={mpvSmartUltrawideFillMode}
               onChange={(e) => setMpvSmartUltrawideFillMode(e.target.value as SmartUltrawideFillMode)}
-              aria-label="Default Smart Black Bar Fill mode"
             >
               <option value="off">Off</option>
               <option value="efficient">Efficient (recommended)</option>
               <option value="dynamic">Dynamic (continuous detection)</option>
             </select>
             <span className="settings-hint">
-              Detects embedded black bars and fits the active picture to your display. Efficient checks periodically; Dynamic continuously follows aspect-ratio changes and uses more processing power. Player menu changes apply to the current title.
+              Detects black bars in the video and fills your display with the picture. Efficient checks now and then. Dynamic follows every aspect-ratio change but uses more GPU. Player menu changes apply to the current title only.
             </span>
           </div>
 
@@ -2867,7 +2438,7 @@ const Settings: React.FC = () => {
             <div className="settings-toggle-info">
               <label>Black bar lighting</label>
               <span className="settings-toggle-desc">
-                Independently extends colours from the active picture into unused screen space, even when Smart Black Bar Fill is off. Applies from the next playback session.
+                Extends colors from the picture into unused screen space. Works with or without smart black bar fill.
               </span>
             </div>
             <button
@@ -2887,17 +2458,99 @@ const Settings: React.FC = () => {
       <section
         className={`settings-section${activeCategoryId === 'playback' ? ' is-visible' : ''}`}
         data-settings-page="playback"
+        id="audio-normalizer"
+      >
+        <h2><FiVolume2 /> Audio</h2>
+        <p className="settings-description">
+          Output format and automatic loudness balancing.
+        </p>
+
+        <div className="settings-form">
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Force stereo output</label>
+              <span className="settings-toggle-desc">
+                Downmixes surround tracks to stereo, so headphones do not receive a wrongly detected 5.1 or 7.1 layout.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${mpvForceStereoEnabled ? 'active' : ''}`}
+              onClick={() => setMpvForceStereoEnabled((prev) => !prev)}
+              aria-label="Toggle forced stereo output"
+              aria-pressed={mpvForceStereoEnabled}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Audio normalizer</label>
+              <span className="settings-toggle-desc">
+                Balances quiet dialogue and loud scenes in real time. It uses its own gain, so the player volume is not changed.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${audioNormalizerEnabled ? 'active' : ''}`}
+              onClick={handleToggleAudioNormalizer}
+              aria-label="Toggle audio normalizer"
+              aria-pressed={audioNormalizerEnabled}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="audio-normalizer-strength">Normalizer strength</label>
+            <div className="settings-control-row">
+              <select
+                id="audio-normalizer-strength"
+                className="settings-select"
+                value={audioNormalizerPreset}
+                onChange={(e) => void handleAudioNormalizerPresetChange(e.target.value)}
+              >
+                {NORMALIZER_PRESET_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="settings-btn settings-btn-test"
+                onClick={() => {
+                  void openAudioNormalizerWindow().catch((error) => {
+                    console.error('[AudioNormalizer] Failed to open tuner window:', error);
+                  });
+                }}
+                type="button"
+              >
+                Open tuner
+              </button>
+            </div>
+            <span className="settings-hint">
+              How strongly quiet and loud scenes are evened out. Open the tuner for live levels and custom values.
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'playback' ? ' is-visible' : ''}`}
+        data-settings-page="playback"
         id="introdb-segment-skipping"
       >
-        <h2><FiPlayCircle /> Intros, Recaps & Outros</h2>
+        <h2><FiSkipForward /> Intros &amp; Recaps</h2>
         <p className="settings-description">
-          Uses duration-matched TheIntroDB timestamps first, then verified IntroDB submissions. If both sources disagree, Streamee leaves the segment alone.
+          Skips use timestamps from TheIntroDB first, then verified IntroDB submissions. If the two sources disagree, Streamee does not skip.
         </p>
 
         <div className="settings-form">
           <div className="settings-field">
-            <label>Intro behavior</label>
+            <label htmlFor="introdb-intro-mode">Intros</label>
             <select
+              id="introdb-intro-mode"
               className="settings-select"
               value={introDbIntroMode}
               onChange={(event) => setIntroDbIntroMode(event.target.value as IntroDbSkipMode)}
@@ -2907,13 +2560,14 @@ const Settings: React.FC = () => {
               <option value="always-skip">Always skip</option>
             </select>
             <span className="settings-hint">
-              Watch once shows the first verified intro for each series until Streamee restarts, then skips later intros.
+              Watch once plays the first intro of each series, then skips later intros until Streamee restarts.
             </span>
           </div>
 
           <div className="settings-field">
-            <label>Recap behavior</label>
+            <label htmlFor="introdb-recap-mode">Recaps</label>
             <select
+              id="introdb-recap-mode"
               className="settings-select"
               value={introDbRecapMode}
               onChange={(event) => setIntroDbRecapMode(event.target.value as IntroDbSkipMode)}
@@ -2923,24 +2577,24 @@ const Settings: React.FC = () => {
               <option value="always-skip">Always skip</option>
             </select>
             <span className="settings-hint">
-              Watch once follows the same per-series session rule for verified recaps.
+              Watch once works the same way as for intros.
             </span>
           </div>
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Local Intro Skipper fallback</label>
+              <label>Local intro detection</label>
               <span className="settings-toggle-desc">
-                When community data is missing, use named chapters first. Otherwise fingerprint only verified local-cache bytes as playback fills the intro and outro analysis windows. Future queued episodes are never opened.
+                When no community data exists, Streamee uses named chapters, then fingerprints video that is already cached. It never opens episodes ahead of time.
               </span>
               <span className="settings-hint">
-                Plausible near-misses can ask for confirmation in the player. Two matching Yes answers enable a cancellable learned action on later episodes; cancelling or undoing pauses that pattern.
+                Uncertain matches can ask you to confirm in the player. After two matching Yes answers, later episodes skip automatically, and you can cancel or undo each skip.
               </span>
             </div>
             <button
               className={`toggle-btn ${introSkipperEnabled ? 'active' : ''}`}
               onClick={() => setIntroSkipperEnabled((previous) => !previous)}
-              aria-label="Toggle local Intro Skipper fallback"
+              aria-label="Toggle local intro detection"
               aria-pressed={introSkipperEnabled}
               type="button"
             >
@@ -2948,58 +2602,71 @@ const Settings: React.FC = () => {
             </button>
           </div>
 
+          <div className="settings-field">
+            <label>Confirmation history</label>
+            <div className="settings-control-row">
+              <button
+                className="settings-btn settings-btn-test"
+                onClick={() => {
+                  if (!window.confirm('Clear your saved intro and outro confirmation answers?')) return;
+                  window.localStorage.removeItem(SEGMENT_FEEDBACK_STORAGE_KEY);
+                  window.localStorage.removeItem(SEGMENT_FEEDBACK_PATTERN_STORAGE_KEY);
+                }}
+                type="button"
+              >
+                <FiTrash2 /> Clear history
+              </button>
+            </div>
+            <span className="settings-hint">
+              Removes your Yes, No, and Not sure answers, and resets any skip patterns learned from them.
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'playback' ? ' is-visible' : ''}`}
+        data-settings-page="playback"
+        id="next-episode"
+      >
+        <h2><FiSkipForward /> Next Episode</h2>
+        <p className="settings-description">
+          How Streamee moves on to the next episode of a series.
+        </p>
+
+        <div className="settings-form">
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Play next episode at outro</label>
+              <label>Play next episode at the outro</label>
               <span className="settings-toggle-desc">
-                Advances an already queued episode first, otherwise uses Smart Next. If no next source is ready, the credits keep playing.
-              </span>
-              <span className="settings-hint">
-                Community data: TheIntroDB and IntroDB. Local chapter, audio, and visual fallbacks remain conservative.
+                Starts a queued episode when the outro begins, or finds one with Smart Next. If no source is ready, the credits keep playing.
               </span>
             </div>
             <button
               className={`toggle-btn ${introDbAutoNextAtOutro ? 'active' : ''}`}
               onClick={() => setIntroDbAutoNextAtOutro((previous) => !previous)}
-              aria-label="Toggle automatic Smart Next at outro"
+              aria-label="Toggle playing the next episode at the outro"
+              aria-pressed={introDbAutoNextAtOutro}
               type="button"
             >
               <span className="toggle-slider" />
             </button>
           </div>
 
-          <div className="settings-field">
-            <label>Segment confirmation history</label>
-            <button
-              className="settings-btn"
-              onClick={() => {
-                if (!window.confirm('Clear locally saved Intro and Outro confirmation answers?')) return;
-                window.localStorage.removeItem(SEGMENT_FEEDBACK_STORAGE_KEY);
-                window.localStorage.removeItem(SEGMENT_FEEDBACK_PATTERN_STORAGE_KEY);
-              }}
-              type="button"
-            >
-              Clear Confirmation History
-            </button>
-            <span className="settings-hint">
-              Clears Yes, No, and Not sure answers together with learned-pattern suspension state.
-            </span>
-          </div>
-
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Autoload Smart Next</label>
+              <label>Preload next episode</label>
               <span className="settings-toggle-desc">
-                At 70% playback, find the next aired episode and warm its opening for a faster transition.
+                At 70% through an episode, Smart Next finds the next aired episode and preloads its start for a faster switch.
               </span>
               <span className="settings-hint">
-                Preloads at most the first 10% of the episode, capped at 1 GB. Manual Smart Next remains available when this is off.
+                Preloads up to 10% of the episode, to a maximum of 1 GB. You can still use Smart Next by hand when this is off.
               </span>
             </div>
             <button
               className={`toggle-btn ${smartNextAutoloadEnabled ? 'active' : ''}`}
               onClick={() => setSmartNextAutoloadEnabled((previous) => !previous)}
-              aria-label="Toggle Smart Next autoload"
+              aria-label="Toggle preloading the next episode"
               aria-pressed={smartNextAutoloadEnabled}
               type="button"
             >
@@ -3014,41 +2681,24 @@ const Settings: React.FC = () => {
         data-settings-page="playback"
         id="playback-behavior"
       >
-        <h2><FiPlayCircle /> Playback Behavior</h2>
+        <h2><FiPlayCircle /> Player</h2>
         <p className="settings-description">
-          Control MPV playback helpers, streaming cache behavior, and what Streamee shares while playback is active.
+          General MPV player options and what Streamee shares while you watch.
         </p>
 
         <div className="settings-form">
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Enable MPV seekbar preview thumbnails</label>
+              <label>Seekbar preview thumbnails</label>
               <span className="settings-toggle-desc">
-                Generates hover previews only from video bytes already present in Streamee's local cache. Missing areas stay blank and never trigger another upstream transfer.
+                Shows a preview when you hover over the seekbar. Previews use only video already in the local cache, so they never start extra downloads.
               </span>
             </div>
             <button
               className={`toggle-btn ${mpvSeekPreviewEnabled ? 'active' : ''}`}
               onClick={() => setMpvSeekPreviewEnabled((prev) => !prev)}
-              aria-label="Toggle MPV seekbar preview thumbnails"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-advanced-grid settings-always-visible">
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Force MPV stereo audio output</label>
-              <span className="settings-toggle-desc">
-                Downmixes surround tracks to stereo so headphones and earbuds do not receive a misdetected 5.1 or 7.1 layout.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${mpvForceStereoEnabled ? 'active' : ''}`}
-              onClick={() => setMpvForceStereoEnabled((prev) => !prev)}
-              aria-label="Toggle MPV stereo audio output"
+              aria-label="Toggle seekbar preview thumbnails"
+              aria-pressed={mpvSeekPreviewEnabled}
               type="button"
             >
               <span className="toggle-slider" />
@@ -3057,38 +2707,276 @@ const Settings: React.FC = () => {
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Cache full streamed file in MPV</label>
+              <label>Discord presence</label>
               <span className="settings-toggle-desc">
-                Lets MPV keep reading ahead toward the end of the current streamed video and stores the cache on disk instead of stopping after about a minute.
-              </span>
-            </div>
-            <button
-              className={`toggle-btn ${mpvCacheWholeFileEnabled ? 'active' : ''}`}
-              onClick={() => setMpvCacheWholeFileEnabled((prev) => !prev)}
-              aria-label="Toggle full streamed file cache in MPV"
-              type="button"
-            >
-              <span className="toggle-slider" />
-            </button>
-          </div>
-
-          <div className="settings-toggle">
-            <div className="settings-toggle-info">
-              <label>Show Discord Presence</label>
-              <span className="settings-toggle-desc">
-                Shares clean movie or episode titles with Discord while MPV is playing. Source filenames are not sent.
+                Shows the movie or episode title on your Discord profile while MPV plays. Source filenames are never sent.
               </span>
             </div>
             <button
               className={`toggle-btn ${discordPresenceEnabled ? 'active' : ''}`}
               onClick={() => setDiscordPresenceEnabled((prev) => !prev)}
-              aria-label="Toggle Discord Presence"
+              aria-label="Toggle Discord presence"
+              aria-pressed={discordPresenceEnabled}
               type="button"
             >
               <span className="toggle-slider" />
             </button>
           </div>
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'playback' ? ' is-visible' : ''}`}
+        data-settings-page="playback"
+        id="external-players"
+      >
+        <h2><FiExternalLink /> External Players</h2>
+        <p className="settings-description">
+          Streamee can hand a stream to these players through their link protocols. Install a player first to use it.
+        </p>
+
+        <div className="settings-list">
+          <div className="settings-item">
+            <div className="settings-item-info">
+              <h3>VLC Media Player</h3>
+              <p>Protocol: vlc://</p>
             </div>
+            <span className="settings-item-status">Supported</span>
+          </div>
+
+          <div className="settings-item">
+            <div className="settings-item-info">
+              <h3>MPC-HC</h3>
+              <p>Protocol: mpc-hc://</p>
+            </div>
+            <span className="settings-item-status">Supported</span>
+          </div>
+
+          <div className="settings-item">
+            <div className="settings-item-info">
+              <h3>MPC-BE</h3>
+              <p>Protocol: mpc-be://</p>
+            </div>
+            <span className="settings-item-status">Supported</span>
+          </div>
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'subtitles' ? ' is-visible' : ''}`}
+        data-settings-page="subtitles"
+        id="media-languages"
+      >
+        <h2><FiGlobe /> Languages &amp; Tracks</h2>
+        <p className="settings-description">
+          The audio and subtitle tracks MPV picks first when a title has more than one.
+        </p>
+
+        <div className="settings-form">
+          <div className="settings-field">
+            <label htmlFor="preferred-audio-language">Audio language</label>
+            <select
+              id="preferred-audio-language"
+              className="settings-select"
+              value={preferredAudioLanguage}
+              onChange={(e) => setPreferredAudioLanguage(e.target.value as PreferredMediaLanguage)}
+            >
+              {PREFERRED_MEDIA_LANGUAGE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <span className="settings-hint">
+              Original uses the title&apos;s original language from TMDB.
+            </span>
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="preferred-subtitle-language">Subtitle language</label>
+            <select
+              id="preferred-subtitle-language"
+              className="settings-select"
+              value={preferredSubtitleLanguage}
+              onChange={(e) => setPreferredSubtitleLanguage(e.target.value as PreferredMediaLanguage)}
+            >
+              {PREFERRED_MEDIA_LANGUAGE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <span className="settings-hint">
+              Applies to embedded and nearby subtitle files. Original uses the title&apos;s original language from TMDB.
+            </span>
+          </div>
+
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Prefer SRT subtitles</label>
+              <span className="settings-toggle-desc">
+                Picks an SRT track in your language first. If SDH is also preferred, an SRT track marked SDH comes first.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${preferSrtSubtitles ? 'active' : ''}`}
+              onClick={() => setPreferSrtSubtitles((prev) => !prev)}
+              aria-label="Toggle SRT subtitle preference"
+              aria-pressed={preferSrtSubtitles}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Prefer SDH subtitles</label>
+              <span className="settings-toggle-desc">
+                Picks subtitles for deaf and hard-of-hearing viewers when your language has them.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${preferSdhSubtitles ? 'active' : ''}`}
+              onClick={() => setPreferSdhSubtitles((prev) => !prev)}
+              aria-label="Toggle SDH subtitle preference"
+              aria-pressed={preferSdhSubtitles}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'subtitles' ? ' is-visible' : ''}`}
+        data-settings-page="subtitles"
+        id="subtitle-assist"
+      >
+        <h2><FiFileText /> Generated Subtitles</h2>
+        <p className="settings-description">
+          WhisperLive transcribes audio on this PC as the video plays, so subtitles appear without waiting for the full download.
+        </p>
+
+        <div className="settings-form">
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Generate subtitles when none exist</label>
+              <span className="settings-toggle-desc">
+                Transcribes the stream with WhisperLive when MPV finds no subtitle track.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${subtitleAutoFallback ? 'active' : ''}`}
+              onClick={() => setSubtitleAutoFallback((prev) => !prev)}
+              aria-label="Toggle automatic subtitle generation"
+              aria-pressed={subtitleAutoFallback}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Always generate subtitles</label>
+              <span className="settings-toggle-desc">
+                Transcribes every title, even when it already has subtitles.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${subtitleAlwaysUseWhisper ? 'active' : ''}`}
+              onClick={() => setSubtitleAlwaysUseWhisper((prev) => !prev)}
+              aria-label="Toggle always generating subtitles"
+              aria-pressed={subtitleAlwaysUseWhisper}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="whisper-device-mode">Processor</label>
+            <select
+              id="whisper-device-mode"
+              className="settings-select"
+              value={whisperDeviceMode}
+              onChange={(e) => setWhisperDeviceMode(e.target.value as WhisperDeviceMode)}
+            >
+              <option value="auto">Automatic (recommended)</option>
+              <option value="cpu">CPU only</option>
+              <option value="cuda">NVIDIA GPU (CUDA)</option>
+            </select>
+            <span className="settings-hint">
+              Automatic uses a compatible NVIDIA GPU when one is available, and the CPU otherwise.
+            </span>
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="whisper-model">Whisper model</label>
+            <select
+              id="whisper-model"
+              className="settings-select"
+              value={whisperModel}
+              onChange={(e) => setWhisperModel(e.target.value as WhisperModel)}
+            >
+              <option value="tiny">Tiny</option>
+              <option value="base">Base</option>
+              <option value="small">Small</option>
+              <option value="medium">Medium</option>
+              <option value="turbo">Turbo (recommended for live subtitles)</option>
+              <option value="large-v3">Large v3 (most accurate)</option>
+            </select>
+            <span className="settings-hint">
+              Turbo is almost as accurate as Large v3 with much less delay. Larger models need more memory.
+            </span>
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="whisper-pip-mirror">Package mirror URL</label>
+            <input
+              id="whisper-pip-mirror"
+              type="text"
+              value={pipIndexUrl}
+              onChange={(e) => setPipIndexUrl(e.target.value)}
+              placeholder="Optional, e.g. https://pypi.tuna.tsinghua.edu.cn/simple"
+            />
+            <span className="settings-hint">
+              Used with <code>pip install -i &lt;url&gt;</code> when the runtime installs. Leave blank to use PyPI.
+            </span>
+          </div>
+
+          <RuntimeInstallerPanel
+            title="Whisper Runtime"
+            description="Speech-to-text components that run on this PC."
+            detail="Needs ffmpeg on PATH. The selected model loads the first time it is used."
+            message={whisperInstallMessage || whisperRuntimeMessage}
+            ready={whisperRuntimeReady === true}
+            installing={whisperInstallStatus === 'installing' || whisperRuntimeStatus === 'testing'}
+            error={whisperInstallStatus === 'error' || whisperRuntimeStatus === 'error'}
+            busyLabel={whisperRuntimeStatus === 'testing' ? 'Checking' : 'Installing'}
+            progressLabel={whisperRuntimeStatus === 'testing' ? 'Verifying runtime…' : whisperInstallMessage || 'Installing components…'}
+          >
+            <button
+              className="settings-btn settings-btn-test"
+              onClick={handleInstallWhisper}
+              disabled={whisperInstallStatus === 'installing'}
+              type="button"
+            >
+              {whisperInstallStatus === 'installing' && 'Installing…'}
+              {whisperInstallStatus !== 'installing' && whisperRuntimeReady && <><FiRefreshCw /> Repair Whisper Runtime</>}
+              {whisperInstallStatus !== 'installing' && !whisperRuntimeReady && <><FiDownload /> Install Whisper Runtime</>}
+            </button>
+            <button
+              className="settings-btn settings-btn-test"
+              onClick={handleTestWhisperRuntime}
+              disabled={whisperRuntimeStatus === 'testing' || whisperInstallStatus === 'installing'}
+              type="button"
+            >
+              {whisperRuntimeStatus === 'testing' ? 'Testing…' : <><FiCpu /> Test runtime</>}
+            </button>
+          </RuntimeInstallerPanel>
         </div>
       </section>
 
@@ -3099,7 +2987,7 @@ const Settings: React.FC = () => {
       >
         <h2><FiCpu /> RIFE Frame Generation</h2>
         <p className="settings-description">
-          GPU frame generation built into Streamee&apos;s MPV playback. No SVP required.
+          Adds generated frames for smoother motion, using your GPU inside Streamee&apos;s MPV player. SVP is not needed. Only one of RIFE, OptiFlow, and SVP can run at a time.
         </p>
 
         <div className="settings-form">
@@ -3108,7 +2996,7 @@ const Settings: React.FC = () => {
             description={rifeRuntimeInfo?.installed
               ? `${rifeRuntimeInfo.version} managed locally · RIFE ${mpvRifeModel}`
               : `Optional ${formatRuntimeSize(rifeRuntimeInfo?.downloadBytes || 2_811_293_455)} download · ${formatRuntimeSize(rifeRuntimeInfo?.requiredFreeBytes || 6_500_000_000)} free space required`}
-            detail="Downloads are verified and resumable. Prepare an engine here to avoid compiling during playback."
+            detail="Downloads are verified and can resume. Prepare an engine here so playback does not have to wait for it."
             message={rifePreparationMessage || rifeInstallMessage}
             ready={rifeRuntimeInfo?.ready === true}
             installing={rifeInstallStatus === 'installing' || rifePreparationStatus === 'preparing'}
@@ -3116,12 +3004,12 @@ const Settings: React.FC = () => {
             progress={rifeInstallStatus === 'installing' && rifeInstallPhase === 'downloading' ? rifeInstallProgress : undefined}
             progressLabel={
               rifePreparationStatus === 'preparing'
-                ? 'Preparing TensorRT engine...'
+                ? 'Preparing TensorRT engine…'
                 : rifeInstallPhase === 'downloading'
                 ? `Downloading · ${rifeInstallProgress}%`
                 : rifeInstallPhase === 'extracting'
-                  ? 'Extracting runtime...'
-                  : 'Finishing installation...'
+                  ? 'Extracting runtime…'
+                  : 'Finishing installation…'
             }
             busyLabel={rifePreparationStatus === 'preparing' ? 'Preparing' : 'Installing'}
           >
@@ -3146,9 +3034,9 @@ const Settings: React.FC = () => {
                 disabled={rifeInstallStatus === 'installing' || rifePreparationStatus === 'preparing'}
                 type="button"
               >
-                {rifeInstallStatus === 'installing' && rifeInstallPhase === 'downloading' && `Downloading... ${rifeInstallProgress}%`}
-                {rifeInstallStatus === 'installing' && rifeInstallPhase === 'extracting' && 'Extracting runtime...'}
-                {rifeInstallStatus === 'installing' && rifeInstallPhase === 'complete' && <><FiCheck /> Finishing...</>}
+                {rifeInstallStatus === 'installing' && rifeInstallPhase === 'downloading' && `Downloading… ${rifeInstallProgress}%`}
+                {rifeInstallStatus === 'installing' && rifeInstallPhase === 'extracting' && 'Extracting runtime…'}
+                {rifeInstallStatus === 'installing' && rifeInstallPhase === 'complete' && <><FiCheck /> Finishing…</>}
                 {rifeInstallStatus !== 'installing' && !rifeRuntimeInfo?.installed && <><FiDownload /> Install RIFE Runtime</>}
                 {rifeInstallStatus !== 'installing' && rifeRuntimeInfo?.installed && !rifeRuntimeInfo.selectedModelInstalled && <><FiDownload /> Install RIFE {mpvRifeModel}</>}
               </button>
@@ -3157,9 +3045,9 @@ const Settings: React.FC = () => {
 
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Enable Streamee RIFE</label>
+              <label>Enable RIFE</label>
               <span className="settings-toggle-desc">
-                Generates intermediate frames using the selected TensorRT profile.
+                Generates in-between frames with the selected model. Turning this on turns off OptiFlow and SVP.
               </span>
             </div>
             <button
@@ -3206,7 +3094,7 @@ const Settings: React.FC = () => {
               <div className="settings-toggle-info">
                 <label>Run before upscaling</label>
                 <span className="settings-toggle-desc">
-                  Recommended for lower GPU load. With RTX VSR, turn this off to compare upscaling first.
+                  Recommended, because it uses less GPU. Available with RTX VSR only. Turn off to upscale first.
                 </span>
               </div>
               <button
@@ -3237,7 +3125,7 @@ const Settings: React.FC = () => {
                 <option value="720">1280×720 (16:9 HD)</option>
               </select>
               <span className="settings-hint">
-                TensorRT engines are exact-shape profiles. Cropped cinema frames such as 3840×1600 compile their own engine on first playback. Preparation is unavailable while MPV is active.
+                Each TensorRT engine fits one frame size. Other sizes, such as 3840×1600, build their own engine the first time they play. You cannot prepare an engine while MPV is open.
               </span>
             </div>
 
@@ -3260,7 +3148,7 @@ const Settings: React.FC = () => {
                 <option value="4.18">4.18</option>
                 <option value="4.25">4.25</option>
               </select>
-              <span className="settings-hint">Different models trade temporal stability, detail, and processing time. Model changes apply to the next playback.</span>
+              <span className="settings-hint">Models balance smooth motion, detail, and speed differently.</span>
             </div>
 
             <div className="settings-field">
@@ -3281,7 +3169,7 @@ const Settings: React.FC = () => {
                 <option value="720">720p analysis</option>
               </select>
               <span className="settings-hint">
-                Auto keeps full-resolution frames and uses RIFE 4.6&apos;s internal half-scale motion estimation for 4K. Fixed 1080p and 720p are external comparison modes; Native performs full-scale inference.
+                Auto keeps full-resolution frames and uses half-scale motion analysis for 4K with RIFE 4.6. Native analyzes at full resolution. 1080p and 720p are for comparison.
               </span>
             </div>
 
@@ -3300,7 +3188,7 @@ const Settings: React.FC = () => {
                 <option value={2}>2x</option>
                 <option value={3}>3x</option>
               </select>
-              <span className="settings-hint">2x is the safer real-time starting point; 3x creates two frames between each source frame.</span>
+              <span className="settings-hint">2x adds one frame between each source frame and is the safer choice. 3x adds two.</span>
             </div>
 
             <div className="settings-field">
@@ -3325,7 +3213,7 @@ const Settings: React.FC = () => {
                 </optgroup>
               </select>
               <span className="settings-hint">
-                Controls internal motion estimation while retaining full-resolution input and output frames. Sub-0.5 values are experimental: they reduce motion detail and may not reduce total GPU power. Values below 1 are supported by RIFE 4.6 only.
+                Sets the scale of motion analysis. Frames stay at full resolution. RIFE 4.6 only. Values below 0.5 lose motion detail and may not save GPU power.
               </span>
             </div>
 
@@ -3344,7 +3232,7 @@ const Settings: React.FC = () => {
                 <option value={1}>1 (lower VRAM)</option>
                 <option value={2}>2 (higher throughput)</option>
               </select>
-              <span className="settings-hint">Two streams favor throughput on high-end GPUs; use one when testing memory pressure or efficiency.</span>
+              <span className="settings-hint">Two streams are faster on high-end GPUs. One stream uses less video memory.</span>
             </div>
 
             <div className="settings-field">
@@ -3366,7 +3254,7 @@ const Settings: React.FC = () => {
                 <option value="12">12 (most time per frame)</option>
               </select>
               <span className="settings-hint">
-                Controls how many frames MPV requests ahead, which is the time each frame has to pass through RIFE. Lower values use less memory, but frames that need more time show the source frame instead of a generated one. Auto uses 12 for RIFE 4.6 so 4K sources have enough time; changes apply to the next playback.
+                How many frames MPV requests ahead, which sets how long RIFE has for each frame. Lower values use less memory, but late frames show the source frame instead. Auto uses 12 with RIFE 4.6, so 4K has enough time.
               </span>
             </div>
             {rifeRuntimeInfo?.ready && (
@@ -3385,7 +3273,7 @@ const Settings: React.FC = () => {
                   disabled={rifeInstallStatus === 'installing' || rifePreparationStatus === 'preparing' || rifeCacheStatus === 'clearing'}
                   type="button"
                 >
-                  <FiTrash2 /> {rifeCacheStatus === 'clearing' ? 'Clearing engines...' : 'Clear compiled engines'}
+                  <FiTrash2 /> {rifeCacheStatus === 'clearing' ? 'Clearing engines…' : 'Clear compiled engines'}
                 </button>
                 <span className="settings-hint">
                   {rifeCacheInfo
@@ -3404,18 +3292,74 @@ const Settings: React.FC = () => {
       <section
         className={`settings-section${activeCategoryId === 'integrations' ? ' is-visible' : ''}`}
         data-settings-page="integrations"
+        id="optiflow"
+      >
+        <h2><FiZap /> OptiFlow Frame Generation <span className="settings-badge">Experimental</span></h2>
+        <p className="settings-description">
+          2× frame generation with NVIDIA optical-flow hardware and Streamee&apos;s GPU shaders. HDR is kept intact,
+          and frames with incompatible dynamic HDR metadata are repeated instead. Quality and real-time 4K
+          performance are still being tested.
+        </p>
+
+        <div className="settings-form">
+          <div className="settings-runtime-card">
+            <div className="settings-runtime-copy">
+              <strong>OptiFlow engine</strong>
+              <span>{optiflowRuntimeInfo?.ready ? 'Driver and custom player available' : optiflowRuntimeInfo ? 'Not available on this PC' : 'Checking availability…'}</span>
+              <small>{optiflowRuntimeMessage}</small>
+            </div>
+          </div>
+
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Enable OptiFlow</label>
+              <span className="settings-toggle-desc">
+                Uses the OptiFlow player from the next playback. Turning this on turns off RIFE and SVP.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${mpvOptiflowEnabled ? 'active' : ''}`}
+              onClick={async () => {
+                const enabled = !mpvOptiflowEnabled;
+                if (!await handleOptiflowChange(enabled)) return;
+                if (enabled) {
+                  setMpvRifeEnabled(false);
+                  setSvpAutoStartEnabled(false);
+                  setSvpAutoRestartOnPlaylistChange(false);
+                  void window.electronAPI.stopSvp(svpExecutablePath).catch((error) => {
+                    console.warn('[Settings][OptiFlow] Could not stop SVP while enabling OptiFlow:', error);
+                  });
+                }
+              }}
+              aria-label="Toggle OptiFlow"
+              aria-pressed={mpvOptiflowEnabled}
+              disabled={!optiflowSettingLoaded || optiflowSaving || (!mpvOptiflowEnabled && !optiflowRuntimeInfo?.ready)}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+          {optiflowSaveMessage && <p className="settings-test-error" role="alert">{optiflowSaveMessage}</p>}
+          <OptiflowClockSettings />
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'integrations' ? ' is-visible' : ''}`}
+        data-settings-page="integrations"
         id="svp-integration"
       >
-        <h2><FiZap /> SVP Integration</h2>
+        <h2><FiZap /> SVP</h2>
         <p className="settings-description">
-          Manage SmoothVideo Project startup and cleanup when Streamee launches or changes MPV playback.
+          Start and stop SmoothVideo Project together with MPV. SVP is installed separately.
         </p>
 
         <div className="settings-form">
           <div className="settings-field">
-            <label>SVP executable</label>
+            <label htmlFor="svp-executable-path">SVP Manager location</label>
             <div className="settings-folder-input">
               <input
+                id="svp-executable-path"
                 type="text"
                 value={svpExecutablePath}
                 onChange={(e) => setSvpExecutablePath(e.target.value)}
@@ -3441,14 +3385,15 @@ const Settings: React.FC = () => {
               <label>Start SVP with MPV</label>
               <span className="settings-toggle-desc">
                 {mpvRifeEnabled || mpvOptiflowEnabled
-                  ? 'Disabled while Streamee frame interpolation is enabled.'
-                  : 'Starts the selected SVP manager whenever Streamee launches MPV.'}
+                  ? 'Unavailable while RIFE or OptiFlow is on.'
+                  : 'Starts SVP Manager each time Streamee opens MPV.'}
               </span>
             </div>
             <button
               className={`toggle-btn ${svpAutoStartEnabled ? 'active' : ''}`}
               onClick={() => setSvpAutoStartEnabled((prev) => !prev)}
               aria-label="Toggle SVP startup with MPV"
+              aria-pressed={svpAutoStartEnabled}
               disabled={mpvRifeEnabled || mpvOptiflowEnabled}
               type="button"
             >
@@ -3456,20 +3401,20 @@ const Settings: React.FC = () => {
             </button>
           </div>
 
-          <div className="settings-advanced-grid settings-always-visible">
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Restart SVP on playlist changes</label>
+              <label>Restart SVP between playlist items</label>
               <span className="settings-toggle-desc">
                 {mpvRifeEnabled || mpvOptiflowEnabled
-                  ? 'Disabled while Streamee frame interpolation is enabled.'
-                  : 'Restarts SVP after MPV moves to a different playlist item.'}
+                  ? 'Unavailable while RIFE or OptiFlow is on.'
+                  : 'Restarts SVP when MPV moves to another item in the playlist.'}
               </span>
             </div>
             <button
               className={`toggle-btn ${svpAutoRestartOnPlaylistChange ? 'active' : ''}`}
               onClick={() => setSvpAutoRestartOnPlaylistChange((prev) => !prev)}
-              aria-label="Toggle SVP restart on playlist changes"
+              aria-label="Toggle SVP restart between playlist items"
+              aria-pressed={svpAutoRestartOnPlaylistChange}
               disabled={mpvRifeEnabled || mpvOptiflowEnabled}
               type="button"
             >
@@ -3481,34 +3426,19 @@ const Settings: React.FC = () => {
             <div className="settings-toggle-info">
               <label>Close SVP when MPV closes</label>
               <span className="settings-toggle-desc">
-                Stops the selected SVP manager when the current MPV session ends.
+                Stops SVP Manager when MPV closes.
               </span>
             </div>
             <button
               className={`toggle-btn ${svpAutoCloseOnMpvClose ? 'active' : ''}`}
               onClick={() => setSvpAutoCloseOnMpvClose((prev) => !prev)}
               aria-label="Toggle closing SVP with MPV"
+              aria-pressed={svpAutoCloseOnMpvClose}
               type="button"
             >
               <span className="toggle-slider" />
             </button>
           </div>
-            </div>
-        </div>
-      </section>
-
-      <section
-        className={`settings-section${activeCategoryId === 'streamee-addon' ? ' is-visible' : ''}`}
-        data-settings-page="streamee-addon"
-        id="streamee-addon"
-      >
-        <h2><FiPackage /> Add-on Library</h2>
-        <p className="settings-description">
-          Add source services from their configured manifest URLs and control the order Streamee uses them.
-        </p>
-
-        <div className="settings-form">
-          <AddonSettings />
         </div>
       </section>
 
@@ -3519,21 +3449,22 @@ const Settings: React.FC = () => {
       >
         <h2><FiHardDrive /> Streaming Cache &amp; Network</h2>
         <p className="settings-description">
-          Control reusable streamed data and configure the local source transport. With persistence off, every streaming cache remains disposable and is removed automatically.
+          How streamed data is cached, and the port Streamee listens on. When the cache is not kept, it is deleted automatically after playback.
         </p>
 
         <div className="settings-form">
           <div className="settings-toggle">
             <div className="settings-toggle-info">
-              <label>Keep streamed media cache</label>
+              <label>Keep the stream cache</label>
               <span className="settings-toggle-desc">
-                Reuses cached remote-stream data across playback sessions. Oldest inactive titles are removed automatically when the size limit is reached.
+                Reuses cached data when you play a title again. When the cache is full, the titles you played least recently are removed first.
               </span>
             </div>
             <button
               className={`toggle-btn ${streamCachePersistentEnabled ? 'active' : ''}`}
               onClick={() => setStreamCachePersistentEnabled((previous) => !previous)}
-              aria-label="Toggle persistent streaming cache"
+              aria-label="Toggle keeping the stream cache"
+              aria-pressed={streamCachePersistentEnabled}
               type="button"
             >
               <span className="toggle-slider" />
@@ -3542,8 +3473,9 @@ const Settings: React.FC = () => {
 
           {streamCachePersistentEnabled && (
             <div className="settings-field">
-              <label>Persistent Cache Limit (GB)</label>
+              <label htmlFor="stream-cache-limit">Cache size limit (GB)</label>
               <input
+                id="stream-cache-limit"
                 type="number"
                 value={streamCachePersistentLimitGb}
                 onChange={(event) => setStreamCachePersistentLimitGb(
@@ -3554,51 +3486,69 @@ const Settings: React.FC = () => {
                 step="1"
               />
               <span className="settings-hint">
-                Default: 50 GB. A single stream may exceed this limit; it replaces older cached items and is kept until another cache is created.
+                Default: 50 GB. One large stream can go over the limit. It then replaces older items and stays until the next stream is cached.
               </span>
             </div>
           )}
 
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Let MPV cache the whole file</label>
+              <span className="settings-toggle-desc">
+                MPV keeps reading ahead to the end of the video and stores its cache on disk, instead of stopping about a minute ahead.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${mpvCacheWholeFileEnabled ? 'active' : ''}`}
+              onClick={() => setMpvCacheWholeFileEnabled((prev) => !prev)}
+              aria-label="Toggle MPV whole-file cache"
+              aria-pressed={mpvCacheWholeFileEnabled}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
           <div className="settings-field">
-            <label>Listening Port</label>
-            <input
-              type="number"
-              value={torrentPort}
-              onChange={(e) => setTorrentPort(parseInt(e.target.value) || 6881)}
-              placeholder="6881"
-              min="1024"
-              max="65535"
-            />
+            <label htmlFor="torrent-listening-port">Listening port</label>
+            <div className="settings-control-row">
+              <input
+                id="torrent-listening-port"
+                type="number"
+                value={torrentPort}
+                onChange={(e) => setTorrentPort(parseInt(e.target.value) || 6881)}
+                placeholder="6881"
+                min="1024"
+                max="65535"
+              />
+              <button
+                className={`settings-btn settings-btn-test ${torrentPortTestStatus}`}
+                onClick={handleTestTorrentPort}
+                disabled={torrentPortTestStatus === 'testing'}
+                type="button"
+              >
+                {torrentPortTestStatus === 'testing' && 'Testing…'}
+                {torrentPortTestStatus === 'success' && <><FiCheck /> Port OK</>}
+                {torrentPortTestStatus === 'error' && <><FiX /> Port issue</>}
+                {torrentPortTestStatus === 'idle' && 'Test port'}
+              </button>
+            </div>
             <span className="settings-hint">
-              Local source-transport listening port (1024-65535). Restart the app for changes to take effect.
+              Port for peer connections, from 1024 to 65535. Restart Streamee after you change it.
             </span>
           </div>
 
-          <div className="settings-actions">
-            <button
-              className={`settings-btn settings-btn-test ${torrentPortTestStatus}`}
-              onClick={handleTestTorrentPort}
-              disabled={torrentPortTestStatus === 'testing'}
-              type="button"
-            >
-              {torrentPortTestStatus === 'testing' && 'Testing Port...'}
-              {torrentPortTestStatus === 'success' && <><FiCheck /> Port OK</>}
-              {torrentPortTestStatus === 'error' && <><FiX /> Port Issue</>}
-              {torrentPortTestStatus === 'idle' && 'Test Port'}
-            </button>
-
-            {torrentPortTestError && <span className="settings-test-error">{torrentPortTestError}</span>}
-          </div>
+          {torrentPortTestError && <span className="settings-test-error">{torrentPortTestError}</span>}
 
           <div className="settings-port-test">
             <div className="settings-port-test-row">
-              <span className="settings-port-test-label">Discovery</span>
+              <span className="settings-port-test-label">Peer discovery (DHT)</span>
               <span className={`settings-port-test-badge ${(torrentPortTestResult?.dht_enabled ?? true) ? 'ok' : 'fail'}`}>
                 {(torrentPortTestResult?.dht_enabled ?? true) ? 'Enabled' : 'Disabled'}
               </span>
             </div>
             <div className="settings-port-test-row">
-              <span className="settings-port-test-label">TCP Bind</span>
+              <span className="settings-port-test-label">TCP</span>
               <span className={`settings-port-test-badge ${torrentPortTestResult?.tcp_bind_ok ? 'ok' : 'fail'}`}>
                 {torrentPortTestResult ? (torrentPortTestResult.tcp_bind_ok ? 'OK' : 'Failed') : 'Not tested'}
               </span>
@@ -3607,7 +3557,7 @@ const Settings: React.FC = () => {
               <span className="settings-port-test-detail">{torrentPortTestResult.tcp_error}</span>
             )}
             <div className="settings-port-test-row">
-              <span className="settings-port-test-label">UDP Bind</span>
+              <span className="settings-port-test-label">UDP</span>
               <span className={`settings-port-test-badge ${torrentPortTestResult?.udp_bind_ok ? 'ok' : 'fail'}`}>
                 {torrentPortTestResult ? (torrentPortTestResult.udp_bind_ok ? 'OK' : 'Failed') : 'Not tested'}
               </span>
@@ -3616,8 +3566,114 @@ const Settings: React.FC = () => {
               <span className="settings-port-test-detail">{torrentPortTestResult.udp_error}</span>
             )}
             <span className="settings-hint">
-              This checks whether Streamee can bind the chosen port locally. It does not confirm router port forwarding or internet reachability.
+              The test checks that Streamee can open the port on this PC. It does not check router port forwarding or access from the internet.
             </span>
+          </div>
+        </div>
+      </section>
+
+      <section
+        className={`settings-section${activeCategoryId === 'network-storage' ? ' is-visible' : ''}`}
+        data-settings-page="network-storage"
+        id="remote-control"
+      >
+        <h2><FiWifi /> Remote Control</h2>
+        <p className="settings-description">
+          Control playback from a phone on the same network. You can add the remote to your phone&apos;s Home Screen.
+        </p>
+
+        <div className="settings-form">
+          <div className="settings-toggle">
+            <div className="settings-toggle-info">
+              <label>Phone remote</label>
+              <span className="settings-toggle-desc">
+                Starts a small web server on this PC with controls for playback, volume, HDR, SVP, and the audio normalizer.
+              </span>
+              <span className="settings-hint is-warning">
+                Use only on a trusted home network. While it is on, any device on the network can control playback.
+                If Windows Firewall asks, allow Streamee on private networks.
+              </span>
+            </div>
+            <button
+              className={`toggle-btn ${remoteControlEnabled ? 'active' : ''}`}
+              onClick={() => {
+                setRemoteControlStatus('starting');
+                setRemoteControlEnabled((previous) => !previous);
+              }}
+              aria-label="Toggle phone remote"
+              aria-pressed={remoteControlEnabled}
+              type="button"
+            >
+              <span className="toggle-slider" />
+            </button>
+          </div>
+
+          <div className="settings-field">
+            <label htmlFor="remote-control-port">Remote port</label>
+            <input
+              id="remote-control-port"
+              type="number"
+              min="1024"
+              max="65535"
+              step="1"
+              value={remoteControlPort}
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                setRemoteControlPort(Number.isFinite(value) ? Math.min(65535, Math.max(1024, value)) : DEFAULT_REMOTE_CONTROL_PORT);
+              }}
+            />
+            <span className="settings-hint">
+              Default: {DEFAULT_REMOTE_CONTROL_PORT}. Change it if another app already uses this port.
+            </span>
+          </div>
+
+          <div className="settings-field">
+            <label>Remote address</label>
+            <div className="settings-folder-input">
+              <input
+                type="text"
+                value={remoteControlInfo?.lan_url || `http://your-pc:${remoteControlPort}`}
+                readOnly
+                aria-label="Phone remote address"
+              />
+              <button
+                className="settings-btn-folder"
+                onClick={() => {
+                  const url = remoteControlInfo?.lan_url;
+                  if (!url) return;
+                  void navigator.clipboard.writeText(url).then(() => {
+                    setRemoteControlMessage('Remote address copied.');
+                    setRemoteControlStatus('success');
+                  }).catch((error) => {
+                    setRemoteControlMessage(`Could not copy URL: ${errorMessage(error)}`);
+                    setRemoteControlStatus('error');
+                  });
+                }}
+                disabled={!remoteControlInfo?.running}
+                type="button"
+                aria-label="Copy remote address"
+                title="Copy remote address"
+              >
+                <FiCopy />
+              </button>
+            </div>
+            <span className="settings-hint">
+              Open this address on your phone, then use Add to Home Screen in the browser. The browser bar stays visible, because a local address cannot install as a full app.
+            </span>
+          </div>
+
+          <div className="settings-actions settings-actions-wrap">
+            <button
+              className={`settings-btn settings-btn-test ${remoteControlStatus}`}
+              onClick={() => remoteControlInfo?.lan_url && openExternalLink(remoteControlInfo.lan_url)}
+              disabled={!remoteControlInfo?.running}
+              type="button"
+            >
+              <FiExternalLink /> Open remote on this PC
+            </button>
+            {remoteControlMessage && (
+              <span className="settings-sync-message">{remoteControlMessage}</span>
+            )}
           </div>
         </div>
       </section>
@@ -3627,17 +3683,17 @@ const Settings: React.FC = () => {
         data-settings-page="data-about"
         id="data-management"
       >
-        <h2><FiDatabase /> Data Management</h2>
+        <h2><FiDatabase /> Local Data</h2>
         <p className="settings-description">
-          Clear local Streamee data stored on this device. These actions do not delete anything from remote Trakt servers.
+          Delete Streamee data stored on this PC. Nothing is deleted from your Trakt account.
         </p>
 
         <div className="settings-data-actions">
           <div className="settings-data-card">
             <div>
-              <h3>Delete sync data only</h3>
+              <h3>Delete sync data</h3>
               <p>
-                Clears local watchlist, watched history, episode progress, continue watching, pending Trakt sync queues, and resume/source caches. App settings and API keys stay.
+                Deletes your local watchlist, history, episode progress, Continue Watching, pending Trakt changes, and saved resume points. Settings and API keys are kept.
               </p>
               {clearSyncDataMessage && (
                 <span className="settings-sync-message">{clearSyncDataMessage}</span>
@@ -3649,73 +3705,34 @@ const Settings: React.FC = () => {
               disabled={clearSyncDataStatus === 'clearing'}
               type="button"
             >
-              {clearSyncDataStatus === 'clearing' && 'Clearing...'}
+              {clearSyncDataStatus === 'clearing' && 'Clearing…'}
               {clearSyncDataStatus === 'success' && <><FiCheck /> Cleared</>}
               {clearSyncDataStatus === 'error' && <><FiX /> Failed</>}
-              {clearSyncDataStatus === 'idle' && <><FiTrash2 /> Delete Sync Data</>}
+              {clearSyncDataStatus === 'idle' && <><FiTrash2 /> Delete sync data</>}
             </button>
           </div>
 
-          <div className="settings-advanced-grid settings-always-visible settings-always-visible-danger">
-              <div className="settings-data-card settings-data-card-critical">
-                <div>
-                  <h3>Delete all local data</h3>
-                  <p>
-                    Clears all Streamee settings, provider keys, Trakt login, sync data, watch state, playback resume data, and local Streamee cache metadata. The app reloads afterward.
-                  </p>
-                  {clearLocalDataMessage && (
-                    <span className="settings-sync-message">{clearLocalDataMessage}</span>
-                  )}
-                </div>
-                <button
-                  className={`settings-btn settings-btn-danger ${clearLocalDataStatus}`}
-                  onClick={() => void handleClearAllLocalData()}
-                  disabled={clearLocalDataStatus === 'clearing'}
-                  type="button"
-                >
-                  {clearLocalDataStatus === 'clearing' && 'Clearing...'}
-                  {clearLocalDataStatus === 'success' && <><FiCheck /> Cleared</>}
-                  {clearLocalDataStatus === 'error' && <><FiX /> Failed</>}
-                  {clearLocalDataStatus === 'idle' && <><FiTrash2 /> Delete All Local Data</>}
-                </button>
-              </div>
+          <div className="settings-data-card settings-data-card-critical">
+            <div>
+              <h3>Delete all local data</h3>
+              <p>
+                Resets Streamee completely: settings, API keys, the Trakt sign-in, sync data, watch progress, and cache records. Streamee then reloads.
+              </p>
+              {clearLocalDataMessage && (
+                <span className="settings-sync-message">{clearLocalDataMessage}</span>
+              )}
             </div>
-        </div>
-      </section>
-
-      <section
-        className={`settings-section${activeCategoryId === 'integrations' ? ' is-visible' : ''}`}
-        data-settings-page="integrations"
-        id="external-players"
-      >
-        <h2><FiPlayCircle /> External Players</h2>
-        <p className="settings-description">
-          Configure external players for playback. Make sure the players are installed on your system.
-        </p>
-
-        <div className="settings-list">
-          <div className="settings-item">
-            <div className="settings-item-info">
-              <h3>VLC Media Player</h3>
-              <p>Protocol: vlc://</p>
-            </div>
-            <span className="settings-item-status">Supported</span>
-          </div>
-
-          <div className="settings-item">
-            <div className="settings-item-info">
-              <h3>MPC-HC</h3>
-              <p>Protocol: mpc-hc://</p>
-            </div>
-            <span className="settings-item-status">Supported</span>
-          </div>
-
-          <div className="settings-item">
-            <div className="settings-item-info">
-              <h3>MPC-BE</h3>
-              <p>Protocol: mpc-be://</p>
-            </div>
-            <span className="settings-item-status">Supported</span>
+            <button
+              className={`settings-btn settings-btn-danger ${clearLocalDataStatus}`}
+              onClick={() => void handleClearAllLocalData()}
+              disabled={clearLocalDataStatus === 'clearing'}
+              type="button"
+            >
+              {clearLocalDataStatus === 'clearing' && 'Clearing…'}
+              {clearLocalDataStatus === 'success' && <><FiCheck /> Cleared</>}
+              {clearLocalDataStatus === 'error' && <><FiX /> Failed</>}
+              {clearLocalDataStatus === 'idle' && <><FiTrash2 /> Delete all local data</>}
+            </button>
           </div>
         </div>
       </section>
@@ -3726,10 +3743,13 @@ const Settings: React.FC = () => {
         id="about"
       >
         <h2><FiInfo /> About</h2>
+        <p className="settings-description">
+          Version, updates, credits, and legal documents.
+        </p>
         <div className="settings-data-actions">
           <div className="settings-data-card">
             <div>
-              <h3>Application updates</h3>
+              <h3>Updates</h3>
               <p>{updaterMessage}</p>
               {showUpdaterNotes && (
                 <p>{updaterNotes}</p>
@@ -3751,7 +3771,7 @@ const Settings: React.FC = () => {
         </div>
         <div className="settings-about">
           <p><strong>Streamee</strong> {appVersion ? `v${appVersion}` : 'v—'}</p>
-          <p>A media application powered by MPV and user-configured source providers.</p>
+          <p>A media player built on MPV that plays from the source add-ons you configure.</p>
           <div className="settings-attribution">
             <button
               type="button"
