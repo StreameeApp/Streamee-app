@@ -48,6 +48,16 @@ local opts = {
     efficient_scan_interval = 60,
     efficient_scan_lead = 0.25,
     efficient_scan_timeout = 5.0,
+    -- The cache-only helper can read only bytes that the player has already
+    -- fetched. Wait until the player cache extends this far past the scan
+    -- position before the helper starts.
+    efficient_scan_cached_ahead = 4.0,
+    efficient_scan_cache_wait = 30,
+    efficient_scan_retries = 2,
+    efficient_scan_retry_delay = 2.0,
+    -- The live fallback stops after this much playback time without a
+    -- stable result, so that later periodic scans can run.
+    efficient_live_scan_timeout = 20,
     fixed_canvas_lighting = true,
     lighting_enabled = true,
 }
@@ -85,6 +95,7 @@ local saved_lighting_enabled = false
 local lighting_enabled = false
 local filter_installed = false
 local detector_svp_file = nil
+local detector_graph = nil
 local file_loaded = false
 local base_crop = ""
 local applied_crop = nil
@@ -108,7 +119,11 @@ local efficient_interval_timer = nil
 local efficient_poll_timer = nil
 local efficient_scan_start_timer = nil
 local efficient_live_scan_active = false
+local efficient_live_scan_deadline = nil
 local efficient_scan_deadline = nil
+local efficient_scan_attempts = 0
+local efficient_cache_wait_deadline = nil
+local schedule_efficient_scan = nil
 local render_lead_estimate = tonumber(opts.lookahead_render_lead) or 0.060
 local pending_render_sample = nil
 local topology_timer = nil
@@ -326,6 +341,24 @@ local function cache_only_lookahead_source()
     end
     return path .. (path:find("?", 1, true) and "&" or "?")
         .. "streamee-cache-only=1"
+end
+
+-- The cache-only helper gets "425 Too Early" for bytes that the player has
+-- not fetched yet, and then exits. On a resume, the helper can start before
+-- the player has read past the resume position.
+local function efficient_scan_source_cached()
+    local source = cache_only_lookahead_source()
+    if not source or not source:lower():match("^https?://") then
+        return true
+    end
+    local cache_time = mp.get_property_number("demuxer-cache-time")
+    if not cache_time then
+        return true
+    end
+    local start_position = mp.get_property_number("time-pos", 0)
+        + (tonumber(opts.efficient_scan_lead) or 0.25)
+    local ahead = math.max(0, tonumber(opts.efficient_scan_cached_ahead) or 4.0)
+    return cache_time >= start_position + ahead
 end
 
 local function stop_lookahead()
@@ -600,6 +633,27 @@ local function hardware_download_prefix(filters, insertion_position)
     end
 
     return format and ("hwdownload,format=" .. format .. ",") or ""
+end
+
+local function detector_filter()
+    return string.format(
+        "cropdetect=limit=%.4f:round=%d:reset_count=%d",
+        opts.limit,
+        opts.round,
+        opts.reset_count
+    )
+end
+
+-- The hardware-download prefix depends on the filter before the detector.
+-- Another script can add or remove that filter after the detector starts
+-- (for example, RTX Video HDR is removed for native HDR sources). Then the
+-- graph no longer matches its input and FFmpeg rejects it.
+local function detector_graph_matches(filters, detector_position)
+    if not detector_graph or not detector_position then
+        return false
+    end
+    return detector_graph
+        == hardware_download_prefix(filters, detector_position) .. detector_filter()
 end
 
 local function svp_file(filters, svp_position)
@@ -960,12 +1014,7 @@ local function add_detector()
         return
     end
 
-    local detector = string.format(
-        "cropdetect=limit=%.4f:round=%d:reset_count=%d",
-        opts.limit,
-        opts.round,
-        opts.reset_count
-    )
+    local detector = detector_filter()
     local filters = mp.get_property_native("vf") or {}
     local svp_position = filter_position(filters, SVP_FILTER_LABEL)
     local active_svp_file = svp_file(filters, svp_position)
@@ -999,6 +1048,7 @@ local function add_detector()
 
     filter_installed = true
     detector_svp_file = active_svp_file
+    detector_graph = graph
     msg.info(
         "Adaptive crop detector started"
             .. (svp_position and " before SVP processing" or " at filter-chain end")
@@ -1014,6 +1064,7 @@ local function remove_detector()
     pcall(mp.commandv, "vf", "remove", FILTER_REFERENCE)
     filter_installed = false
     detector_svp_file = nil
+    detector_graph = nil
 end
 
 local function viewport_allows_fill()
@@ -1198,6 +1249,20 @@ local function apply_pending_lookahead()
     lookahead_pending = nil
 end
 
+local function efficient_live_scan_timeout()
+    return math.max(5, tonumber(opts.efficient_live_scan_timeout) or 20)
+end
+
+local function end_efficient_live_scan(reason)
+    efficient_live_scan_active = false
+    efficient_live_scan_deadline = nil
+    if timer then timer:stop() end
+    remove_detector()
+    if reason then
+        msg.warn("Smart Black Bar Fill efficient live fallback stopped: " .. reason)
+    end
+end
+
 local function poll_detector()
     if not detection_requested() or not file_loaded then
         return
@@ -1205,6 +1270,14 @@ local function poll_detector()
     poll_lookahead_result()
     if mp.get_property_bool("pause", false) or mp.get_property_bool("seeking", false) then
         reset_candidate()
+        return
+    end
+
+    -- A detector that FFmpeg disabled never sends crop metadata. Without a
+    -- deadline the fallback stays active and blocks all later periodic scans.
+    if efficient_live_scan_active and efficient_live_scan_deadline
+        and now() >= efficient_live_scan_deadline then
+        end_efficient_live_scan("no stable result before the deadline")
         return
     end
 
@@ -1276,9 +1349,7 @@ local function poll_detector()
             apply_detection_result(candidate, "transition-confirmed symmetric letterbox")
         end
         if efficient_live_scan_active then
-            efficient_live_scan_active = false
-            if timer then timer:stop() end
-            remove_detector()
+            end_efficient_live_scan(nil)
             msg.info("Smart Black Bar Fill efficient live fallback scan completed")
         end
     end
@@ -1300,7 +1371,9 @@ end
 
 local function stop_efficient_timers()
     efficient_live_scan_active = false
+    efficient_live_scan_deadline = nil
     efficient_scan_deadline = nil
+    efficient_cache_wait_deadline = nil
     if efficient_interval_timer then
         efficient_interval_timer:stop()
     end
@@ -1321,6 +1394,7 @@ local function start_efficient_live_fallback(reason)
     end
     suppress_svp_outer_lighting()
     efficient_live_scan_active = true
+    efficient_live_scan_deadline = now() + efficient_live_scan_timeout()
     reset_candidate()
     add_detector()
     if filter_installed then
@@ -1328,6 +1402,7 @@ local function start_efficient_live_fallback(reason)
         msg.warn("Smart Black Bar Fill efficient scan using live detector fallback: " .. reason)
     else
         efficient_live_scan_active = false
+        efficient_live_scan_deadline = nil
         msg.warn("Smart Black Bar Fill efficient live detector fallback was unavailable: " .. reason)
     end
 end
@@ -1342,6 +1417,28 @@ local function poll_efficient_scan()
         if not lookahead_running
             or (efficient_scan_deadline and now() >= efficient_scan_deadline) then
             local reason = lookahead_running and "helper deadline exceeded" or "helper exited early"
+            local retries = math.max(0, math.floor(tonumber(opts.efficient_scan_retries) or 2))
+            if not lookahead_running and efficient_scan_attempts < retries then
+                -- An early exit usually means a cache-only read miss. The
+                -- player fills the cache quickly, so a retry is cheaper
+                -- than the live detector.
+                efficient_scan_attempts = efficient_scan_attempts + 1
+                local delay = math.max(0.25, tonumber(opts.efficient_scan_retry_delay) or 2.0)
+                efficient_scan_deadline = nil
+                stop_lookahead()
+                if efficient_poll_timer then
+                    efficient_poll_timer:stop()
+                end
+                msg.warn(string.format(
+                    "Smart Black Bar Fill efficient probe %s; retry %d of %d in %.1fs",
+                    reason,
+                    efficient_scan_attempts,
+                    retries,
+                    delay
+                ))
+                schedule_efficient_scan(delay)
+                return
+            end
             start_efficient_live_fallback(reason)
         end
         return
@@ -1358,6 +1455,7 @@ local function poll_efficient_scan()
     end
     msg.info("Smart Black Bar Fill efficient scan completed: crop=" .. crop)
     efficient_scan_deadline = nil
+    efficient_scan_attempts = 0
     stop_lookahead()
     if efficient_poll_timer then
         efficient_poll_timer:stop()
@@ -1373,6 +1471,21 @@ local function start_efficient_scan()
         or efficient_live_scan_active then
         return
     end
+
+    if not efficient_scan_source_cached() then
+        local wait = math.max(5, tonumber(opts.efficient_scan_cache_wait) or 30)
+        if not efficient_cache_wait_deadline then
+            efficient_cache_wait_deadline = now() + wait
+        end
+        if now() < efficient_cache_wait_deadline then
+            schedule_efficient_scan(1.0)
+            return
+        end
+        efficient_cache_wait_deadline = nil
+        start_efficient_live_fallback("player cache did not reach the scan position")
+        return
+    end
+    efficient_cache_wait_deadline = nil
 
     if start_lookahead("efficient") then
         efficient_scan_deadline = now() + math.max(
@@ -1392,7 +1505,7 @@ local function start_efficient_scan()
     end
 end
 
-local function schedule_efficient_scan(delay)
+function schedule_efficient_scan(delay)
     if efficient_scan_start_timer then
         efficient_scan_start_timer:kill()
     end
@@ -1404,8 +1517,12 @@ end
 
 local function start_efficient_schedule()
     stop_efficient_timers()
+    efficient_scan_attempts = 0
     local interval = math.max(5, tonumber(opts.efficient_scan_interval) or 60)
-    efficient_interval_timer = mp.add_periodic_timer(interval, start_efficient_scan)
+    efficient_interval_timer = mp.add_periodic_timer(interval, function()
+        efficient_scan_attempts = 0
+        start_efficient_scan()
+    end)
     schedule_efficient_scan(0.25)
 end
 
@@ -1439,17 +1556,27 @@ local function reconcile_filter_topology()
         if applied_crop and crop_application == "pre-svp" then
             set_crop(applied_crop, "SVP lighting filter detached", true)
         end
-        if active_mode == "dynamic" then
+        local live_scan = efficient_live_scan_active
+            and effective_detection_mode() == "efficient"
+        if active_mode == "dynamic" or live_scan then
             local filters = mp.get_property_native("vf") or {}
             local svp_position = filter_position(filters, SVP_FILTER_LABEL)
             local detector_position = filter_position(filters, FILTER_LABEL)
             local wrong_order = svp_position and detector_position
                 and detector_position > svp_position
             if not filter_installed or not detector_position or wrong_order
-                or detector_svp_file ~= svp_file(filters, svp_position) then
+                or detector_svp_file ~= svp_file(filters, svp_position)
+                or not detector_graph_matches(filters, detector_position) then
+                local had_detector = filter_installed
                 remove_detector()
                 add_detector()
                 reset_candidate()
+                if had_detector and filter_installed then
+                    msg.info("Adaptive crop detector rebuilt for the changed filter chain")
+                end
+                if live_scan and not filter_installed then
+                    end_efficient_live_scan("detector unavailable after a filter chain change")
+                end
             end
         end
     end
@@ -1564,6 +1691,7 @@ mp.register_event("file-loaded", function()
     file_loaded = true
     filter_installed = false
     detector_svp_file = nil
+    detector_graph = nil
     applied_crop = nil
     crop_application = nil
     pre_svp_crop_installed = false
@@ -1605,6 +1733,7 @@ mp.register_event("end-file", function()
     restore_svp_outer_lighting()
     filter_installed = false
     detector_svp_file = nil
+    detector_graph = nil
     file_loaded = false
     applied_crop = nil
     crop_application = nil
@@ -1682,6 +1811,10 @@ mp.observe_property("pause", "bool", function(_, paused)
             efficient_poll_timer:stop()
         end
     else
+        if efficient_live_scan_active then
+            -- The detector gets no frames while paused: restart its window.
+            efficient_live_scan_deadline = now() + efficient_live_scan_timeout()
+        end
         if effective_detection_mode() == "dynamic" then
             schedule_lookahead_restart(0.20)
         elseif effective_detection_mode() == "efficient" then

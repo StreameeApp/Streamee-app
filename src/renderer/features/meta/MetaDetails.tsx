@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import { FiPlay, FiHeart, FiCheck, FiArrowLeft, FiDownload, FiExternalLink, FiArrowUp, FiArrowDown, FiFilm, FiTv, FiCircle, FiRefreshCw, FiFolder, FiFile, FiThumbsUp, FiThumbsDown, FiChevronRight, FiMoreHorizontal } from 'react-icons/fi';
 import { CastMember, MetaDetails as MetaDetailsType, MetaPreview, useStore, TorrentResult, LocalVideoFile } from '../../store';
-import { getTmdbTitleBundle, getTrailerSources, getTmdbSeasons, getTmdbEpisodes, getTmdbPersonCredits, getTmdbWatchRegion, Season, EpisodeDetail, type TmdbPersonCreditPreview, type TmdbWatchProvider, type TrailerSource } from '../../services/tmdb';
+import { getTmdbTitleBundle, getTrailerSources, getTmdbSeasons, getTmdbEpisodes, getTmdbPersonCredits, getTmdbPersonImdbId, getTmdbWatchRegion, Season, EpisodeDetail, type TmdbPersonCreditPreview, type TmdbWatchProvider, type TrailerSource } from '../../services/tmdb';
 import { getImdbRatingDetails } from '../../services/imdb-ratings';
 import { getImdbDatasetSnapshot, subscribeImdbDataset } from '../../services/imdb-dataset';
 import { formatRatingVotes } from '../../services/rating-policy';
@@ -202,6 +202,7 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
   const [actorCreditsLoading, setActorCreditsLoading] = useState(false);
   const [actorCreditsError, setActorCreditsError] = useState<string | null>(null);
   const [actorCreditFilter, setActorCreditFilter] = useState<ActorCreditFilter>('all');
+  const [actorImdbId, setActorImdbId] = useState<string | undefined>(undefined);
   const [metaBackStack, setMetaBackStack] = useState<MetaDetailsType[]>([]);
   const [showLocalSourceMenu, setShowLocalSourceMenu] = useState(false);
   const [localSourceError, setLocalSourceError] = useState<string | null>(null);
@@ -508,6 +509,11 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
     setActorCreditsError(null);
     setActorCreditFilter('all');
     setActorCreditsLoading(true);
+    setActorImdbId(undefined);
+
+    void getTmdbPersonImdbId(member.id).then((imdbId) => {
+      if (requestId === actorRequestIdRef.current) setActorImdbId(imdbId);
+    });
 
     try {
       const credits = await getTmdbPersonCredits(member.id);
@@ -2485,6 +2491,20 @@ const MetaDetails: React.FC<Props> = ({ meta }) => {
             </div>
 
             <div className="meta-actor-actions">
+              <button
+                type="button"
+                className="meta-actor-imdb"
+                onClick={() => void window.electronAPI.openExternal(
+                  actorImdbId
+                    ? `https://www.imdb.com/name/${actorImdbId}/`
+                    : `https://www.imdb.com/find/?q=${encodeURIComponent(selectedActor.name)}&s=nm`
+                )}
+                title={actorImdbId ? `Open ${selectedActor.name} on IMDb` : `Search IMDb for ${selectedActor.name}`}
+                aria-label={actorImdbId ? `Open ${selectedActor.name} on IMDb` : `Search IMDb for ${selectedActor.name}`}
+              >
+                <img src={new URL('../../assets/imdb-logo.svg', import.meta.url).href} alt="" className="rating-logo imdb-logo" />
+                <FiExternalLink />
+              </button>
               <div className="meta-actor-tabs" aria-label="Filter actor credits">
                 <button
                   type="button"

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
-import { FiHeart, FiEye, FiEyeOff, FiFilm, FiTv, FiSearch, FiRefreshCw, FiArrowUp, FiUser, FiList } from 'react-icons/fi';
+import { FiHeart, FiEye, FiEyeOff, FiFilm, FiTv, FiSearch, FiRefreshCw, FiUser, FiList } from 'react-icons/fi';
 import { useStore, MetaPreview } from '../../store';
 import XrelQualityBadge from '../../components/XrelQualityBadge';
 import RatingBadge from '../../components/RatingBadge';
@@ -136,14 +136,12 @@ const RatingRangeFilter: React.FC<RatingRangeFilterProps> = ({ label, ariaName, 
 );
 
 const Discover: React.FC = () => {
-  const { setSelectedMeta, watchlist, addToWatchlist, removeFromWatchlist, continueWatching, discoverScrollPosition, setDiscoverScrollPosition, discoverItems, setDiscoverItems, setDiscoverPage, discoverCacheKey, setDiscoverCacheKey, discoverFilter, setDiscoverFilter, discoverMode, setDiscoverMode, discoverGenre, setDiscoverGenre, discoverYear, setDiscoverYear, discoverLanguage, setDiscoverLanguage, discoverMinRating, discoverMaxRating, setDiscoverRatingRange, discoverMinImdbRating, discoverMaxImdbRating, setDiscoverImdbRatingRange, discoverSearchQuery, setDiscoverSearchQuery, discoverListState, updateDiscoverListState, resetDiscoverListState, view, discoverPage, traktConnected } = useStore();
+  const { setSelectedMeta, watchlist, addToWatchlist, removeFromWatchlist, continueWatching, discoverScrollPosition, setDiscoverScrollPosition, discoverItems, setDiscoverItems, setDiscoverPage, discoverCacheKey, setDiscoverCacheKey, discoverFilter, setDiscoverFilter, discoverMode, setDiscoverMode, discoverGenre, setDiscoverGenre, discoverYear, setDiscoverYear, discoverLanguage, setDiscoverLanguage, discoverMinRating, discoverMaxRating, setDiscoverRatingRange, discoverMinImdbRating, discoverMaxImdbRating, setDiscoverImdbRatingRange, discoverSearchQuery, setDiscoverSearchQuery, discoverListState, updateDiscoverListState, resetDiscoverListState, discoverPage, traktConnected } = useStore();
   const [discoveryContentMode, setDiscoveryContentMode] = useState(getDiscoveryContentMode);
   const [items, setItems] = useState<MetaPreview[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
-  const [showBackToTop, setShowBackToTop] = useState(false);
-  const [backToTopTop, setBackToTopTop] = useState(0);
   const [people, setPeople] = useState<TmdbPerson[]>([]);
   const [selectedActor, setSelectedActor] = useState<TmdbPerson | null>(null);
   const [actorCredits, setActorCredits] = useState<TmdbPersonCreditPreview[]>([]);
@@ -794,25 +792,6 @@ const Discover: React.FC = () => {
   }, [listMode, lists, updateDiscoverListState]);
 
   useEffect(() => {
-    const container = document.querySelector('.main-content');
-    if (!container) {
-      return;
-    }
-
-    const updateBackToTopVisibility = () => {
-      setBackToTopTop(container.scrollTop + container.clientHeight - 78);
-      setShowBackToTop(container.scrollTop >= container.clientHeight * 2);
-    };
-
-    updateBackToTopVisibility();
-    container.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
-
-    return () => {
-      container.removeEventListener('scroll', updateBackToTopVisibility);
-    };
-  }, [view, items.length, loading]);
-
-  useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       syncModeWithQuery();
     }, SEARCH_DEBOUNCE_MS);
@@ -1016,17 +995,6 @@ const Discover: React.FC = () => {
       void handleListClick(selectedList, true);
     }
   }, [discoverListState.complete, selectedList]);
-
-  const handleBackToTop = () => {
-    const container = document.querySelector('.main-content');
-    if (!container) {
-      return;
-    }
-
-    container.scrollTo({ top: 0, behavior: 'smooth' });
-    setDiscoverScrollPosition(0);
-    setShowBackToTop(false);
-  };
 
   const getTitle = (): string => {
     if (listMode && mode === 'search') return `Lists matching "${trimmedSearchQuery}"`;
@@ -1910,18 +1878,6 @@ const Discover: React.FC = () => {
             </button>
           )}
         </>
-      )}
-      {showBackToTop && !loading && (
-        <button
-          type="button"
-          className="discover-back-to-top"
-          onClick={handleBackToTop}
-          aria-label="Back to top"
-          style={{ top: `${backToTopTop}px` }}
-        >
-          <FiArrowUp />
-          <span>Top</span>
-        </button>
       )}
     </div>
   );

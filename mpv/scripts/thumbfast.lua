@@ -203,6 +203,7 @@ local file_check_period = 1/60
 
 local allow_fast_seek = true
 local fast_preview = false
+local hdr_preview_path = "sdr"
 local helper_decoder_resize
 local decoder_resize_disabled = false
 -- Set while a copy-back helper is retrying a failed CUVID resize helper. A
@@ -412,6 +413,265 @@ local function should_use_fast_preview()
     return math.max(width, height) >= 3000 and source_is_hdr()
 end
 
+-- HDR thumbnails use one precomputed 3D LUT on the small frame. This keeps
+-- them about as fast as SDR. libplacebo is accurate but MPV rebuilds the
+-- lavfi graph on every seek, which restarts Vulkan (about one second each).
+-- The LUT uses an average Dolby Vision profile 5 reshaping instead of the
+-- per-scene RPU, so profile 5 colour is close but not exact. Frame color
+-- tags are not trusted: CUVID resize output is tagged BT.601/SDR, so matrix
+-- and range come from the source params.
+local PQ_M1, PQ_M2 = 2610 / 16384, 2523 / 4096 * 128
+local PQ_C1, PQ_C2, PQ_C3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+local HLG_A, HLG_B, HLG_C = 0.17883277, 0.28466892, 0.55991073
+local SDR_WHITE = 203 / 10000
+local HDR_LUT_SIZE = 33
+
+local function pq_eotf(e)
+    if e <= 0 then return 0 end
+    local p = e ^ (1 / PQ_M2)
+    return (math.max(p - PQ_C1, 0) / (PQ_C2 - PQ_C3 * p)) ^ (1 / PQ_M1)
+end
+
+local function pq_oetf(y)
+    if y <= 0 then return 0 end
+    local p = y ^ PQ_M1
+    return ((PQ_C1 + PQ_C2 * p) / (1 + PQ_C3 * p)) ^ PQ_M2
+end
+
+local function hlg_inverse_oetf(e)
+    if e <= 0.5 then return e * e / 3 end
+    return (math.exp((e - HLG_C) / HLG_A) + HLG_B) / 12
+end
+
+local function mat_apply(m, r, g, b)
+    return m[1] * r + m[2] * g + m[3] * b,
+        m[4] * r + m[5] * g + m[6] * b,
+        m[7] * r + m[8] * g + m[9] * b
+end
+
+local function mat_mul(a, b)
+    local out = {}
+    for i = 0, 2 do
+        for j = 0, 2 do
+            out[i * 3 + j + 1] = a[i * 3 + 1] * b[j + 1] + a[i * 3 + 2] * b[j + 4] + a[i * 3 + 3] * b[j + 7]
+        end
+    end
+    return out
+end
+
+-- Dolby Vision profile 5 default RPU matrices (IPTPQc2) and the fixed
+-- LMS to BT.2020 matrix that libplacebo uses for Dolby Vision.
+local DOVI5_NONLINEAR = {
+    1, 799 / 8192, 1681 / 8192,
+    1, -933 / 8192, 1091 / 8192,
+    1, 267 / 8192, -5545 / 8192,
+}
+local DOVI5_LMS2RGB = mat_mul({
+    3.06441879, -2.16597676, 0.10155818,
+    -0.65612108, 1.78554118, -0.12943749,
+    0.01736321, -0.04725154, 1.03004253,
+}, {
+    17081 / 16384, -349 / 16384, -349 / 16384,
+    -349 / 16384, 17081 / 16384, -349 / 16384,
+    -349 / 16384, -349 / 16384, 17081 / 16384,
+})
+local BT2020_TO_BT709 = {
+    1.660491, -0.587641, -0.072850,
+    -0.124550, 1.132900, -0.008349,
+    -0.018151, -0.100579, 1.118730,
+}
+
+-- BT.2390 EETF on PQ luminance, mapped to a 203 nit SDR white.
+local function hdr_eetf(y, src_peak)
+    local src = pq_oetf(src_peak)
+    local max_lum = pq_oetf(SDR_WHITE) / src
+    local e = math.min(pq_oetf(y) / src, 1)
+    local ks = 1.5 * max_lum - 0.5
+    if e > ks then
+        local t = (e - ks) / (1 - ks)
+        local t2, t3 = t * t, t * t * t
+        e = (2 * t3 - 3 * t2 + 1) * ks + (t3 - 2 * t2 + t) * (1 - ks) + (-2 * t3 + 3 * t2) * max_lum
+    end
+    return pq_eotf(e * src)
+end
+
+local BT709_TO_BT2020 = {
+    0.627404, 0.329283, 0.043313,
+    0.069097, 0.919540, 0.011362,
+    0.016391, 0.088013, 0.895595,
+}
+
+-- r, g, b: linear BT.709 in 0-1, where 1 is SDR white.
+local function hdr_overlay_encode(out, r, g, b)
+    if out == "sdr" then
+        return r ^ (1 / 2.4), g ^ (1 / 2.4), b ^ (1 / 2.4)
+    end
+    if string.find(out, "2020", 1, true) then
+        r, g, b = mat_apply(BT709_TO_BT2020, r, g, b)
+    end
+    local function encode(v)
+        v = math.min(math.max(v, 0), 1)
+        if string.sub(out, 1, 2) == "pq" then return pq_oetf(v * SDR_WHITE) end
+        -- libplacebo decodes an HLG overlay with a 203 nit peak with
+        -- system gamma 1, so this is the plain HLG OETF.
+        if v <= 1 / 12 then return math.sqrt(3 * v) end
+        return HLG_A * math.log(12 * v - HLG_B) + HLG_C
+    end
+    return encode(r), encode(g), encode(b)
+end
+
+local function hdr_lut_entry(mode, src_peak, out, r, g, b)
+    if mode == "dovi5" then
+        -- The planes carry the base layer I, P and T (full range). The RPU
+        -- reshaping is per scene, but streaming profile 5 encodes share a
+        -- similar curve: it compresses I by about half and shifts and
+        -- expands chroma. Without it previews are too bright and cyan.
+        -- These terms are a least-squares fit of libplacebo's reshaped output
+        -- on two titles (cross-title error: I 0.13 -> 0.016). The chroma
+        -- offset fades out in deep shadows to keep black bars neutral.
+        local i, p, t = r, g - 0.5, b - 0.5
+        local i2 = i * i
+        local fade = math.min(math.max(i / 0.15, 0), 1)
+        fade = fade * fade * (3 - 2 * fade)
+        local ri = 0.01872 + 0.74164 * i - 0.32651 * i2 + 0.15081 * i2 * i
+        local rp = fade * (0.03918 + 0.01364 * i - 0.01029 * i2) +
+            0.8311 * p + 0.08191 * t + 0.3427 * i * p + 0.14459 * i * t
+        local rt = fade * (0.05226 + 0.07867 * i - 0.07931 * i2) +
+            0.52578 * p + 0.56528 * t - 0.67801 * i * p + 1.08261 * i * t
+        local l, m, s = mat_apply(DOVI5_NONLINEAR, ri, rp, rt)
+        r, g, b = mat_apply(DOVI5_LMS2RGB, pq_eotf(l), pq_eotf(m), pq_eotf(s))
+    elseif mode == "hlg" then
+        r, g, b = hlg_inverse_oetf(r), hlg_inverse_oetf(g), hlg_inverse_oetf(b)
+        -- BT.2100 OOTF for a 1000 nit display (system gamma 1.2).
+        local ys = 0.2627 * r + 0.6780 * g + 0.0593 * b
+        local gain = ys > 0 and 0.1 * ys ^ 0.2 or 0
+        r, g, b = r * gain, g * gain, b * gain
+    else
+        r, g, b = pq_eotf(r), pq_eotf(g), pq_eotf(b)
+    end
+    r, g, b = math.max(r, 0), math.max(g, 0), math.max(b, 0)
+    local y = 0.2627 * r + 0.6780 * g + 0.0593 * b
+    if y <= 0 then return 0, 0, 0 end
+    local gain = hdr_eetf(y, src_peak) / y / SDR_WHITE
+    r, g, b = mat_apply(BT2020_TO_BT709, r * gain, g * gain, b * gain)
+    -- Desaturate toward luminance to fit the BT.709 gamut and SDR peak.
+    local y709 = math.min(math.max(0.2126 * r + 0.7152 * g + 0.0722 * b, 0), 1)
+    local lo, hi = math.min(r, g, b), math.max(r, g, b)
+    local k = 1
+    if lo < 0 and y709 > lo then k = math.min(k, y709 / (y709 - lo)) end
+    if hi > 1 and hi > y709 then k = math.min(k, (1 - y709) / (hi - y709)) end
+    r, g, b = y709 + (r - y709) * k, y709 + (g - y709) * k, y709 + (b - y709) * k
+    r, g, b = math.min(math.max(r, 0), 1), math.min(math.max(g, 0), 1), math.min(math.max(b, 0), 1)
+    return hdr_overlay_encode(out, r, g, b)
+end
+
+local hdr_lut_files = {}
+
+-- MPV gpu-next does not draw BGRA overlays as sRGB. It gives them the color
+-- space of the displayed video (vo_gpu_next.c update_overlays), with SDR
+-- white as the HDR peak. An SDR thumbnail on HDR video thus shows too bright
+-- and too saturated. Encode the thumbnail for that color space.
+local function hdr_overlay_encoding()
+    if properties["current-vo"] ~= "gpu-next" then return "sdr" end
+    local params = properties["video-out-params"] or properties["video-params"] or {}
+    local transfer = string.lower(tostring(params["gamma"] or params["transfer"] or ""))
+    local encoding
+    if transfer == "pq" or transfer == "smpte2084" then
+        encoding = "pq"
+    elseif transfer == "hlg" or transfer == "arib-std-b67" then
+        encoding = "hlg"
+    else
+        return "sdr"
+    end
+    if string.lower(tostring(params["primaries"] or "")) == "bt.2020" then
+        encoding = encoding .. "2020"
+    end
+    return encoding
+end
+
+local function hdr_preview_mode()
+    local params = source_video_params() or {}
+    local track = properties["current-tracks/video"] or {}
+    local profile = tonumber(track["dolby-vision-profile"]) or 0
+    local matrix = string.lower(tostring(params["colormatrix"] or ""))
+    local levels = string.lower(tostring(params["colorlevels"] or ""))
+    -- Profile 5 has an IPTPQc2 base layer. Other profiles (8.1, 8.4, 7)
+    -- carry an ordinary BT.2020 YCbCr base layer. Profile 5 is always full
+    -- range, which identifies it when the track profile is not known.
+    if profile == 5 or (profile == 0 and matrix == "dolbyvision" and levels == "full") then
+        return "dovi5"
+    end
+    local transfer = string.lower(tostring(params["gamma"] or params["transfer"] or ""))
+    if transfer == "hlg" or transfer == "arib-std-b67" then return "hlg" end
+    return "pq"
+end
+
+local function hdr_source_peak(mode)
+    if mode == "hlg" then return 1000 end
+    local params = source_video_params() or {}
+    local peak = tonumber(params["max-luma"]) or 0
+    if peak <= 0 then peak = tonumber(params["max-cll"]) or 0 end
+    if peak <= 0 then peak = 1000 end
+    peak = math.min(math.max(peak, 400), 4000)
+    return math.floor(peak / 100 + 0.5) * 100
+end
+
+local function hdr_lut_path(mode, peak, out)
+    local key = mode .. peak .. "-" .. out
+    if hdr_lut_files[key] then return hdr_lut_files[key] end
+    -- Forward slashes keep the path safe in MPV option and command strings.
+    local path = string.gsub(options.thumbnail .. "-" .. key .. ".cube", "\\", "/")
+    local n = HDR_LUT_SIZE - 1
+    local src_peak = peak / 10000
+    local lines = {"LUT_3D_SIZE " .. HDR_LUT_SIZE}
+    for bi = 0, n do
+        for gi = 0, n do
+            for ri = 0, n do
+                local r, g, b = hdr_lut_entry(mode, src_peak, out, ri / n, gi / n, bi / n)
+                lines[#lines + 1] = string.format("%.5f %.5f %.5f", r, g, b)
+            end
+        end
+    end
+    local handle = io.open(path, "wb")
+    if not handle then
+        mp.msg.warn("thumbfast: HDR preview LUT write failed: " .. path)
+        return nil
+    end
+    local written = handle:write(table.concat(lines, "\n"), "\n")
+    handle:close()
+    if not written then
+        os.remove(path)
+        mp.msg.warn("thumbfast: HDR preview LUT write failed: " .. path)
+        return nil
+    end
+    hdr_lut_files[key] = path
+    return path
+end
+
+local function remove_hdr_luts()
+    for key, path in pairs(hdr_lut_files) do
+        os.remove(path)
+        hdr_lut_files[key] = nil
+    end
+end
+
+-- Returns the filter chain from the scaler to an RGB frame encoded for the
+-- overlay color space, or nil.
+local function hdr_lut_chain(mode, size_args, out)
+    local path = hdr_lut_path(mode, hdr_source_peak(mode), out)
+    if not path then return nil end
+    local lut = "lut3d=file=%" .. #path .. "%" .. path .. ":interp=tetrahedral"
+    if mode == "dovi5" then
+        -- Copy the I, P and T planes unchanged into R, G and B for the LUT.
+        return "scale=" .. size_args .. ":in_range=pc:out_range=pc,format=yuv444p16le," ..
+            "mergeplanes=map0s=0:map0p=1:map1s=0:map1p=2:map2s=0:map2p=0:format=gbrp16le," .. lut
+    end
+    local params = source_video_params() or {}
+    local range = string.lower(tostring(params["colorlevels"] or "")) == "full" and "pc" or "tv"
+    return "scale=" .. size_args .. ":in_color_matrix=bt2020:in_range=" .. range ..
+        ":out_range=pc,format=gbrp16le," .. lut
+end
+
 local cuvid_decoders = {
     av1 = "av1_cuvid",
     h264 = "h264_cuvid",
@@ -505,7 +765,13 @@ local function vf_string(filters, full)
                 libplacebo_tone_mapping = "hable"
             end
             if full then
-                if fast_preview then
+                local mode = hdr_preview_mode()
+                local out = hdr_overlay_encoding()
+                local lut_chain = hdr_lut_chain(mode, "w="..effective_w..":h="..effective_h..par, out)
+                hdr_preview_path = lut_chain and ("hdr_lut_"..mode.."_"..out) or (fast_preview and "hdr_fast_gamma" or "hdr_libplacebo")
+                if lut_chain then
+                    vf = vf..lut_chain..",format=bgra,pad=w="..effective_w..":h="..effective_h..":x=-1:y=-1"
+                elseif fast_preview then
                     -- Full libplacebo tone mapping costs more than decoding on
                     -- 4K HDR. Downscale first and use a cheap gamma lift; this
                     -- is intentionally approximate but remains recognizable.
@@ -515,7 +781,11 @@ local function vf_string(filters, full)
                 end
                 hdr_thumbnail = true
             else
+                -- Compared only, never applied. The overlay encoding tag makes
+                -- watch_changes set the helper filter chain again (with a new
+                -- LUT) when the displayed color space changes.
                 vf = vf .. "zscale=transfer=linear,format=gbrpf32le,tonemap="..tone_mapping..",zscale=transfer=bt709,"
+                    .. "overlay="..hdr_overlay_encoding()..","
             end
         end
     end
@@ -1116,7 +1386,7 @@ check_new_thumb = function()
     failed_at = nil
     rendered_time = issued_seek_time or last_seek_time
     local elapsed_ms = request_started_at and math.floor((mp.get_time() - request_started_at) * 1000) or -1
-    local preview_path = fast_preview and "hdr_fast_gamma" or (source_is_hdr() and "hdr_libplacebo" or "sdr")
+    local preview_path = source_is_hdr() and hdr_preview_path or "sdr"
     thumbfast_log("info", string.format(
         "preview rendered: request_time=%.3f duration_ms=%d status=rendered preview_path=%s width=%d height=%d",
         rendered_time or -1,
@@ -1295,7 +1565,8 @@ local function watch_changes()
             end
             local vf_runtime = vf_string(filters_runtime)
             if vf_runtime ~= last_vf_runtime then
-                run("vf set "..vf_string(filters_all, true))
+                -- Quote the chain: the HDR LUT path can contain spaces.
+                run('vf set "'..vf_string(filters_all, true)..'"')
                 last_vf_runtime = vf_runtime
             end
         end
@@ -1388,6 +1659,7 @@ local function shutdown()
     terminate_helper()
     clear()
     reset_request()
+    remove_hdr_luts()
     if os_name ~= "windows" then
         os.remove(options.socket)
         os.remove(options.socket..".run")

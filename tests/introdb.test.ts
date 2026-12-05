@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  createIntroDbPlaybackCoverage,
+  hasPlayedIntroDbRange,
   hasWatchedIntroDbSegmentOnce,
+  introDbPlaybackCoverageSeconds,
+  recordIntroDbPlaybackCoverage,
   introSegmentSourceLabel,
   normalizeIntroDbSkipMode,
   rememberWatchedIntroDbSegmentOnce,
@@ -37,6 +41,64 @@ test('watch-once begins watching and skips only after it is remembered', () => {
   assert.equal(shouldAutoSkipIntroDbSegment('watch-once', imdbId, 'intro'), true);
   assert.equal(shouldAutoSkipIntroDbSegment('always-watch', imdbId, 'intro'), false);
   assert.equal(shouldAutoSkipIntroDbSegment('always-skip', imdbId, 'intro'), true);
+});
+
+function playThrough(
+  coverage: ReturnType<typeof createIntroDbPlaybackCoverage>,
+  from: number,
+  to: number,
+  startAtMs: number,
+): number {
+  let now = startAtMs;
+  for (let time = from; time <= to; time += 2) {
+    recordIntroDbPlaybackCoverage(coverage, time, now);
+    now += 2_000;
+  }
+  return now;
+}
+
+test('playback coverage counts an intro that played from start to end', () => {
+  const coverage = createIntroDbPlaybackCoverage();
+  playThrough(coverage, 0, 200, 1_000_000);
+  assert.equal(hasPlayedIntroDbRange(coverage, 60, 150), true);
+});
+
+test('playback coverage does not count a resume point after the intro', () => {
+  const coverage = createIntroDbPlaybackCoverage();
+  playThrough(coverage, 900, 2_400, 1_000_000);
+  assert.equal(introDbPlaybackCoverageSeconds(coverage, 60, 150), 0);
+  assert.equal(hasPlayedIntroDbRange(coverage, 60, 150), false);
+});
+
+test('playback coverage does not count a seek over the intro', () => {
+  const coverage = createIntroDbPlaybackCoverage();
+  let now = playThrough(coverage, 0, 40, 1_000_000);
+  // Arrow-key seeks: 5 seconds forward each, well inside one event interval.
+  for (let time = 45; time <= 160; time += 5) {
+    now += 300;
+    recordIntroDbPlaybackCoverage(coverage, time, now);
+  }
+  playThrough(coverage, 162, 300, now + 2_000);
+  assert.equal(hasPlayedIntroDbRange(coverage, 60, 150), false);
+});
+
+test('playback coverage does not count a long seek after a pause', () => {
+  const coverage = createIntroDbPlaybackCoverage();
+  recordIntroDbPlaybackCoverage(coverage, 50, 1_000_000);
+  recordIntroDbPlaybackCoverage(coverage, 160, 1_120_000);
+  assert.equal(hasPlayedIntroDbRange(coverage, 60, 150), false);
+});
+
+test('playback coverage tolerates a short gap and a seek back', () => {
+  const coverage = createIntroDbPlaybackCoverage();
+  let now = playThrough(coverage, 0, 100, 1_000_000);
+  now += 300;
+  recordIntroDbPlaybackCoverage(coverage, 110, now);
+  now = playThrough(coverage, 112, 200, now + 2_000);
+  recordIntroDbPlaybackCoverage(coverage, 30, now + 500);
+  playThrough(coverage, 32, 80, now + 2_500);
+  assert.equal(hasPlayedIntroDbRange(coverage, 60, 150), true);
+  assert.deepEqual(coverage.ranges, [[0, 100], [110, 200]]);
 });
 
 test('accepts conservative early segment timing', () => {

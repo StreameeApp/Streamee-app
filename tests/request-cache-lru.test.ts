@@ -7,20 +7,24 @@ const requestCacheSource = fs.readFileSync(
   'utf8',
 );
 
-test('persistent cache hits refresh recency before resolving', () => {
+test('persistent cache hits refresh recency without a blocking disk transaction', () => {
+  assert.match(requestCacheSource, /let entry = sharedCacheEntries\?\.get\(key\) \?\? null;/);
+  assert.match(requestCacheSource, /if \(!entry && !sharedCacheComplete\)/);
+  assert.match(requestCacheSource, /entry\.expiresAt > now && entry\.storedAt < now/);
+  assert.match(requestCacheSource, /entry = \{ \.\.\.entry, storedAt: now \}/);
+  assert.match(requestCacheSource, /queuePersistentWrite\(entry, DEFAULT_MAX_ENTRIES\)/);
+});
+
+test('persistent cache writes are batched into one readwrite transaction', () => {
   assert.match(
     requestCacheSource,
     /database\.transaction\(PERSISTENT_CACHE_STORE, 'readwrite'\)/,
   );
+  assert.match(requestCacheSource, /pendingPersistentWrites\.set\(entry\.key, entry\)/);
+  assert.match(requestCacheSource, /for \(const entry of entries\) store\.put\(entry\)/);
   assert.match(
     requestCacheSource,
-    /entry && entry\.expiresAt > now && entry\.storedAt < now/,
-  );
-  assert.match(requestCacheSource, /result = \{ \.\.\.entry, storedAt: now \}/);
-  assert.match(requestCacheSource, /store\.put\(result\)/);
-  assert.match(
-    requestCacheSource,
-    /transaction\.oncomplete = \(\) => \{[\s\S]*?resolve\(result\);[\s\S]*?\};/,
+    /void writePersistentRequest\(key, value, expiresAt, maxEntries\)/,
   );
 });
 

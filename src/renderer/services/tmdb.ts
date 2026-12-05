@@ -819,6 +819,19 @@ export async function getTmdbPersonCredits(personId: number): Promise<TmdbPerson
   }
 }
 
+export async function getTmdbPersonImdbId(personId: number): Promise<string | undefined> {
+  try {
+    const imdbId = await getPersistentlyCachedRequest(`tmdb:person-imdb:${personId}`, TMDB_DETAIL_CACHE_TTL_MS, async () => {
+      const response = await tmdbClient.get<{ imdb_id?: string | null }>(`/person/${personId}/external_ids`);
+      return response.data.imdb_id ?? '';
+    });
+    return imdbId && /^nm\d+$/.test(imdbId) ? imdbId : undefined;
+  } catch (error) {
+    console.error('Failed to fetch TMDB person IMDb ID:', error);
+    return undefined;
+  }
+}
+
 async function getTmdbItemById(
   mediaType: 'movie' | 'tv',
   tmdbId: number,

@@ -14,6 +14,7 @@ import History from './features/history/History';
 import Statistics from './features/statistics/Statistics';
 import AudioNormalizer from './features/audio-normalizer/AudioNormalizer';
 import Sidebar from './components/Sidebar';
+import BackToTop from './components/BackToTop';
 import { checkTraktConnection, pushEpisodeWatchedToTrakt, pushWatchedToTrakt, autoSyncOnStart } from './services/trakt-sync';
 import { extractEpisodeNumber } from './services/torrent-utils';
 import { pickMetadataRating } from './services/rating-policy';
@@ -1242,6 +1243,7 @@ const App: React.FC = () => {
         <div className="main-content-inner">
           {renderContent()}
         </div>
+        <BackToTop enabled={view !== 'player'} />
       </main>
       {showUpdateToast && (
         <aside className="update-toast" role="status" aria-live="polite">

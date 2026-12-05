@@ -82,6 +82,88 @@ test('helper scans inherit the complete detector contract and have a deadline', 
   assert.match(script, /helper exited early/);
 });
 
+test('efficient helper waits for the player cache and retries an early exit', () => {
+  assert.match(script, /mp\.get_property_number\("demuxer-cache-time"\)/);
+  assert.match(
+    script,
+    /local function start_efficient_scan\(\)[\s\S]*?if not efficient_scan_source_cached\(\) then[\s\S]*?schedule_efficient_scan\(1\.0\)/,
+  );
+  assert.match(
+    script,
+    /if not lookahead_running and efficient_scan_attempts < retries then[\s\S]*?schedule_efficient_scan\(delay\)\s+return/,
+  );
+  assert.match(script, /local schedule_efficient_scan = nil/);
+  assert.match(script, /\nfunction schedule_efficient_scan\(delay\)/);
+});
+
+test('live detector is rebuilt when the filter before it changes in every mode', () => {
+  assert.match(script, /if active_mode == "dynamic" or live_scan then/);
+  assert.match(script, /or not detector_graph_matches\(filters, detector_position\) then/);
+  assert.match(
+    script,
+    /detector_graph\s+== hardware_download_prefix\(filters, detector_position\) \.\. detector_filter\(\)/,
+  );
+});
+
+test('efficient live fallback has a playback-time deadline', () => {
+  assert.match(
+    script,
+    /efficient_live_scan_active = true\s+efficient_live_scan_deadline = now\(\) \+ efficient_live_scan_timeout\(\)/,
+  );
+  assert.match(
+    script,
+    /now\(\) >= efficient_live_scan_deadline then\s+end_efficient_live_scan\("no stable result before the deadline"\)/,
+  );
+  assert.match(
+    script,
+    /if efficient_live_scan_active then[\s\S]{0,120}efficient_live_scan_deadline = now\(\) \+ efficient_live_scan_timeout\(\)/,
+  );
+});
+
+test(
+  'MPV efficient live fallback stops at its deadline so later scans can run',
+  { skip: !existsSync(mpvPath), timeout: 30_000 },
+  () => {
+    const temporaryDirectory = mkdtempSync(join(tmpdir(), 'streamee-live-deadline-'));
+    const logPath = join(temporaryDirectory, 'mpv.log');
+    try {
+      // Asymmetric bars never give a valid candidate, so only the deadline
+      // can end the live scan. The helper is off, so each scan uses the
+      // live detector.
+      const result = spawnSync(
+        mpvPath,
+        [
+          '--no-config',
+          '--load-scripts=no',
+          '--vo=null',
+          '--ao=null',
+          '--no-audio',
+          '--force-window=no',
+          '--length=14',
+          `--script=${scriptPath}`,
+          [
+            '--script-opts=streamee_smart_ultrawide_fill-default_mode=efficient',
+            'streamee_smart_ultrawide_fill-lighting_enabled=no',
+            'streamee_smart_ultrawide_fill-lookahead_enabled=no',
+            'streamee_smart_ultrawide_fill-efficient_live_scan_timeout=5',
+            'streamee_smart_ultrawide_fill-efficient_scan_interval=7',
+          ].join(','),
+          `--log-file=${logPath}`,
+          'av://lavfi:color=c=black:s=1920x1080:r=24,drawbox=x=0:y=60:w=1920:h=800:color=red:t=fill',
+        ],
+        { encoding: 'utf8', timeout: 25_000 },
+      );
+      const diagnostics = `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''}`;
+      assert.equal(result.error, undefined, diagnostics);
+      assert.match(diagnostics, /efficient live fallback stopped: no stable result before the deadline/);
+      const fallbackStarts = diagnostics.match(/efficient scan using live detector fallback/g) ?? [];
+      assert.ok(fallbackStarts.length >= 2, diagnostics);
+    } finally {
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    }
+  },
+);
+
 test('crop equivalence tolerates quantized width and height jitter', () => {
   for (const implementation of [script, probe]) {
     assert.match(implementation, /math\.abs\(lw - rw\) <= tolerance \* 2/);

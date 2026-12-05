@@ -13,6 +13,7 @@ const TMDB_EXTERNAL_ID_MAX_RETRIES = 3;
 const TMDB_EXTERNAL_ID_CONCURRENCY = 4;
 const TMDB_EXTERNAL_ID_BATCH_SIZE = 20;
 const TMDB_EXTERNAL_ID_BATCH_DELAY_MS = 10;
+const TMDB_EXTERNAL_ID_BATCH_CONCURRENCY = 3;
 
 let activeRequests = 0;
 const requestQueue: Array<() => void> = [];
@@ -23,6 +24,7 @@ const identityBatchQueue: Array<{
   reject: (error: unknown) => void;
 }> = [];
 let identityBatchTimer: number | undefined;
+let activeIdentityBatches = 0;
 
 interface TmdbIdentityDetail {
   imdb_id?: string;
@@ -76,6 +78,7 @@ async function fetchExternalIdIndividually(
 
 function scheduleIdentityBatch(): void {
   if (identityBatchTimer !== undefined) return;
+  if (identityBatchQueue.length === 0 || activeIdentityBatches >= TMDB_EXTERNAL_ID_BATCH_CONCURRENCY) return;
   identityBatchTimer = window.setTimeout(() => {
     identityBatchTimer = undefined;
     void flushIdentityBatch();
@@ -85,7 +88,18 @@ function scheduleIdentityBatch(): void {
 async function flushIdentityBatch(): Promise<void> {
   const batch = identityBatchQueue.splice(0, TMDB_EXTERNAL_ID_BATCH_SIZE);
   if (batch.length === 0) return;
+  // Some batches run at the same time, so that a long list does not wait for each request in turn.
+  activeIdentityBatches += 1;
+  scheduleIdentityBatch();
+  try {
+    await resolveIdentityBatch(batch);
+  } finally {
+    activeIdentityBatches -= 1;
+    scheduleIdentityBatch();
+  }
+}
 
+async function resolveIdentityBatch(batch: typeof identityBatchQueue): Promise<void> {
   let identities: Map<string, string | undefined> | null = null;
   if (!(await hasPersonalTmdbApiKey())) {
     try {
@@ -105,7 +119,8 @@ async function flushIdentityBatch(): Promise<void> {
         `${item.mediaType}:${item.tmdbId}`,
         readImdbId(item.detail),
       ]));
-      await writePersistentlyCachedValues(
+      // The memory cache changes at once. The disk write must not delay the badges.
+      void writePersistentlyCachedValues(
         response.data.items.map((item) => ({
           key: `tmdb:preview-detail:${item.mediaType}:${item.tmdbId}`,
           value: item.detail,
@@ -129,7 +144,6 @@ async function flushIdentityBatch(): Promise<void> {
       item.reject(error);
     }
   }));
-  if (identityBatchQueue.length > 0) scheduleIdentityBatch();
 }
 
 function queueExternalIdLookup(
@@ -154,12 +168,11 @@ export async function resolveTmdbImdbId(item: {
   if (!match) return undefined;
   const mediaType = match[1] as 'movie' | 'tv';
   if ((item.type === 'movie') !== (mediaType === 'movie')) return undefined;
-  const cachedDetail = await readPersistentlyCachedValue<TmdbIdentityDetail>(
-    `tmdb:preview-detail:${mediaType}:${match[2]}`,
-  ) ?? await readPersistentlyCachedValue<TmdbIdentityDetail>(
-    `tmdb:title-detail:${mediaType}:${match[2]}`,
-  );
-  const cachedImdbId = readImdbId(cachedDetail);
+  const [previewDetail, titleDetail] = await Promise.all([
+    readPersistentlyCachedValue<TmdbIdentityDetail>(`tmdb:preview-detail:${mediaType}:${match[2]}`),
+    readPersistentlyCachedValue<TmdbIdentityDetail>(`tmdb:title-detail:${mediaType}:${match[2]}`),
+  ]);
+  const cachedImdbId = readImdbId(previewDetail ?? titleDetail);
   if (cachedImdbId) return cachedImdbId;
   return getPersistentlyCachedRequest(
     `tmdb:external-id:${mediaType}:${match[2]}`,

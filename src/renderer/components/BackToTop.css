@@ -1,0 +1,85 @@
+.back-to-top-anchor {
+  position: sticky;
+  bottom: 0;
+  z-index: 50;
+  height: 0;
+  pointer-events: none;
+}
+
+.back-to-top {
+  position: absolute;
+  right: 28px;
+  bottom: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 20px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  border: none;
+  border-radius: var(--radius-full);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  /* Floats over posters, so keep a drop shadow for contrast. */
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  /* Hidden state: the fade out uses these timings. */
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(12px) scale(0.96);
+  transition:
+    opacity 350ms ease-in-out,
+    transform 350ms ease-in-out,
+    box-shadow var(--duration-normal) var(--ease-out),
+    visibility 0s linear 350ms;
+}
+
+/* Visible state: the fade in uses these timings. */
+.back-to-top.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition:
+    opacity var(--duration-slow) var(--ease-out),
+    transform var(--duration-slow) var(--ease-out),
+    box-shadow var(--duration-normal) var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+.back-to-top.is-visible:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg), var(--shadow-glow);
+}
+
+.back-to-top:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+
+.back-to-top svg {
+  width: 16px;
+  height: 16px;
+}
+
+@media (max-width: 900px) {
+  .back-to-top {
+    right: 20px;
+  }
+}
+
+@media (max-width: 560px) {
+  .back-to-top {
+    right: 16px;
+    padding: 12px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back-to-top,
+  .back-to-top.is-visible,
+  .back-to-top.is-visible:hover {
+    transform: none;
+  }
+}

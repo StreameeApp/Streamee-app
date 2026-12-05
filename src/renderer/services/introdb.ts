@@ -53,6 +53,93 @@ export function rememberWatchedIntroDbSegmentOnce(imdbId: string, type: 'intro' 
   watchedOnceSegments.add(introDbWatchOnceKey(imdbId, type));
 }
 
+// Watch once must only count an intro that actually played. A resume point or
+// a seek past the intro moves the playback position, but it does not play the
+// intro, so only small forward steps between progress events add coverage.
+const PLAYBACK_COVERAGE_MAX_STEP_SECONDS = 10;
+const PLAYBACK_COVERAGE_STEP_ALLOWANCE_SECONDS = 2;
+const PLAYBACK_COVERAGE_MAX_SPEED = 2;
+const PLAYBACK_COVERAGE_REQUIRED_RATIO = 0.8;
+
+export interface IntroDbPlaybackCoverage {
+  ranges: Array<[number, number]>;
+  lastPlaybackTime: number | null;
+  lastObservedAtMs: number;
+}
+
+export function createIntroDbPlaybackCoverage(): IntroDbPlaybackCoverage {
+  return { ranges: [], lastPlaybackTime: null, lastObservedAtMs: 0 };
+}
+
+function addPlaybackCoverageRange(
+  ranges: Array<[number, number]>,
+  start: number,
+  end: number,
+): void {
+  let mergedStart = start;
+  let mergedEnd = end;
+  const kept: Array<[number, number]> = [];
+  for (const [rangeStart, rangeEnd] of ranges) {
+    if (rangeEnd < mergedStart || rangeStart > mergedEnd) {
+      kept.push([rangeStart, rangeEnd]);
+    } else {
+      mergedStart = Math.min(mergedStart, rangeStart);
+      mergedEnd = Math.max(mergedEnd, rangeEnd);
+    }
+  }
+  kept.push([mergedStart, mergedEnd]);
+  kept.sort((left, right) => left[0] - right[0]);
+  ranges.splice(0, ranges.length, ...kept);
+}
+
+export function recordIntroDbPlaybackCoverage(
+  coverage: IntroDbPlaybackCoverage,
+  playbackTime: number,
+  observedAtMs: number,
+): void {
+  if (!Number.isFinite(playbackTime) || playbackTime < 0 || !Number.isFinite(observedAtMs)) {
+    return;
+  }
+  const previous = coverage.lastPlaybackTime;
+  if (previous !== null) {
+    const step = playbackTime - previous;
+    const elapsedSeconds = Math.max(0, (observedAtMs - coverage.lastObservedAtMs) / 1000);
+    const maximumStep = Math.min(
+      PLAYBACK_COVERAGE_MAX_STEP_SECONDS,
+      elapsedSeconds * PLAYBACK_COVERAGE_MAX_SPEED + PLAYBACK_COVERAGE_STEP_ALLOWANCE_SECONDS,
+    );
+    if (step > 0 && step <= maximumStep) {
+      addPlaybackCoverageRange(coverage.ranges, previous, playbackTime);
+    }
+  }
+  coverage.lastPlaybackTime = playbackTime;
+  coverage.lastObservedAtMs = observedAtMs;
+}
+
+export function introDbPlaybackCoverageSeconds(
+  coverage: IntroDbPlaybackCoverage | undefined,
+  start: number,
+  end: number,
+): number {
+  if (!coverage || !(end > start)) return 0;
+  let covered = 0;
+  for (const [rangeStart, rangeEnd] of coverage.ranges) {
+    const overlap = Math.min(end, rangeEnd) - Math.max(start, rangeStart);
+    if (overlap > 0) covered += overlap;
+  }
+  return covered;
+}
+
+export function hasPlayedIntroDbRange(
+  coverage: IntroDbPlaybackCoverage | undefined,
+  start: number,
+  end: number,
+): boolean {
+  if (!(end > start)) return false;
+  return introDbPlaybackCoverageSeconds(coverage, start, end)
+    >= (end - start) * PLAYBACK_COVERAGE_REQUIRED_RATIO;
+}
+
 export function shouldAutoSkipIntroDbSegment(
   mode: IntroDbSkipMode,
   imdbId: string,

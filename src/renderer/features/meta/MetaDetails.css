@@ -911,6 +911,28 @@
   flex-wrap: wrap;
 }
 
+.meta-actor-imdb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-lg);
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.meta-actor-imdb:hover,
+.meta-actor-imdb:focus-visible {
+  background: rgba(245, 197, 24, 0.12);
+  border-color: rgba(245, 197, 24, 0.4);
+  color: var(--text-primary);
+}
+
 .meta-actor-tabs {
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.08);

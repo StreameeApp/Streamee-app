@@ -31,11 +31,16 @@ import {
   type SmartNextRequestIdentity,
 } from '../../services/smart-next';
 import {
+  createIntroDbPlaybackCoverage,
   fetchIntroDbSegments,
   getIntroDbPlaybackSettings,
+  hasPlayedIntroDbRange,
   hasWatchedIntroDbSegmentOnce,
+  introDbPlaybackCoverageSeconds,
   introSegmentSourceLabel,
+  recordIntroDbPlaybackCoverage,
   rememberWatchedIntroDbSegmentOnce,
+  type IntroDbPlaybackCoverage,
   shouldAutoSkipIntroDbSegment,
   validateIntroDbSegment,
 } from '../../services/introdb';
@@ -159,13 +164,14 @@ type SmartNextPerformanceTrace = {
 };
 
 const SMART_NEXT_PREPARATION_TTL_MS = 15 * 60 * 1_000;
-const LOCAL_INTRO_REFERENCE_WATCH_MARGIN_SECONDS = 2;
 const LOCAL_INTRO_FAILURE_RETRY_MS = 10_000;
 const LOCAL_INTRO_MAX_FAILURE_RETRIES = 30;
 const LOCAL_INTRO_SLOW_RETRY_MS = 60_000;
 const SEGMENT_ACTION_RETRY_MS = 1_000;
 const OUTRO_SMART_NEXT_RETRY_MS = 15_000;
-const localIntroPlaybackMax = new Map<string, number>();
+// Played ranges for each episode in this app session. Watch once uses them to
+// confirm that the reference episode of a local intro match really played its intro.
+const localIntroPlaybackCoverage = new Map<string, IntroDbPlaybackCoverage>();
 
 const isAiredEpisode = (airDate: string | null): boolean => {
   if (!airDate) return false;
@@ -4025,11 +4031,6 @@ const Player: React.FC = () => {
         ) {
           cancelSegmentBoundaryTimer('episode-changed');
         }
-        const previousPlaybackMax = localIntroPlaybackMax.get(localPlaybackKey) ?? 0;
-        if (playbackTime > previousPlaybackMax) {
-          localIntroPlaybackMax.set(localPlaybackKey, playbackTime);
-        }
-
         // A completed local fingerprint is sufficient to make the playback
         // decision. Do this before the async remote/chapter lookup chain so a
         // pause, resume, seek, or recovered progress event inside the intro
@@ -4217,18 +4218,23 @@ const Player: React.FC = () => {
             return;
           }
           const referencePlaybackKey = `${seriesWatchKey.toLowerCase()}:${episode.season}:${localResult.reference_episode}`;
-          const referencePlaybackMax = localIntroPlaybackMax.get(referencePlaybackKey) ?? 0;
-          if (
-            referencePlaybackMax
-            < localResult.reference_end_sec + LOCAL_INTRO_REFERENCE_WATCH_MARGIN_SECONDS
-          ) {
+          const referenceCoverage = localIntroPlaybackCoverage.get(referencePlaybackKey);
+          // The fingerprint match has the same length in both episodes, so the
+          // reference intro starts one matched length before its end.
+          const referenceEnd = localResult.reference_end_sec;
+          const referenceStart = Math.max(
+            0,
+            referenceEnd - (localIntro.end_sec - localIntro.start_sec),
+          );
+          if (!hasPlayedIntroDbRange(referenceCoverage, referenceStart, referenceEnd)) {
             return;
           }
           rememberWatchedIntroDbSegmentOnce(seriesWatchKey, 'intro');
           console.log('[Episode Segments] Local reference intro was already watched; enabling Watch once skip', {
             referenceEpisode: localResult.reference_episode,
-            observedThrough: referencePlaybackMax,
-            referenceEnd: localResult.reference_end_sec,
+            referenceStart,
+            referenceEnd,
+            playedSeconds: introDbPlaybackCoverageSeconds(referenceCoverage, referenceStart, referenceEnd),
           });
         };
         const keepResolvedEarlySegmentResponsive = ([
@@ -4532,6 +4538,18 @@ const Player: React.FC = () => {
           ? `${selectedMeta.id}:${runEpisode.season}:${runEpisode.episode}`
           : normalizeSourceIdentity(filename) || filename.trim();
         if (!runKey) return;
+
+        // Record every event here, before the run merges pending events, so
+        // that the played ranges do not get gaps while a detector run waits.
+        if (runEpisode && selectedMeta?.type === 'series' && Number.isFinite(playbackTime)) {
+          const coverageKey = `${(selectedMeta.imdbId || selectedMeta.id).toLowerCase()}:${runEpisode.season}:${runEpisode.episode}`;
+          let coverage = localIntroPlaybackCoverage.get(coverageKey);
+          if (!coverage) {
+            coverage = createIntroDbPlaybackCoverage();
+            localIntroPlaybackCoverage.set(coverageKey, coverage);
+          }
+          recordIntroDbPlaybackCoverage(coverage, playbackTime, Date.now());
+        }
 
         let run = segmentDetectionRuns.get(runKey);
         if (!run) {

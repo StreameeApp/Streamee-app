@@ -17,6 +17,7 @@ const DEFAULT_STALE_FALLBACK_TTL_MS = 15 * 60 * 1000;
 const PERSISTENT_CACHE_DATABASE = 'streamee-request-cache';
 const PERSISTENT_CACHE_STORE = 'responses';
 const SHARED_CACHE_SAVE_DELAY_MS = 100;
+const PERSISTENT_WRITE_BATCH_DELAY_MS = 50;
 const SHARED_CACHE_PATCH_FLAG = '__streameeSharedRequestCachePatchedV1';
 const requestCache = new Map<string, RequestCacheEntry>();
 let persistentCacheDatabasePromise: Promise<IDBDatabase> | null = null;
@@ -24,6 +25,11 @@ let sharedCacheEntries: Map<string, PersistentRequestCacheEntry> | null = null;
 let sharedCacheInitializationPromise: Promise<void> | null = null;
 let sharedCacheSaveTimer: number | null = null;
 let sharedCacheWriteChain: Promise<unknown> = Promise.resolve();
+let sharedCacheComplete = false;
+const pendingPersistentWrites = new Map<string, PersistentRequestCacheEntry>();
+let pendingPersistentWriteMaxEntries = Number.POSITIVE_INFINITY;
+let pendingPersistentWritePromise: Promise<void> | null = null;
+let persistentWriteChain: Promise<unknown> = Promise.resolve();
 
 function openPersistentCacheDatabase(): Promise<IDBDatabase> {
   if (persistentCacheDatabasePromise) return persistentCacheDatabasePromise;
@@ -151,6 +157,7 @@ export function initializeSharedRequestCache(): Promise<void> {
     pruneSharedCacheEntries(DEFAULT_MAX_ENTRIES, false);
     const synchronizedEntries = [...sharedCacheEntries.values()];
     await replacePersistentRequests(database, synchronizedEntries);
+    sharedCacheComplete = true;
     installSharedCacheFlush();
     try {
       await invoke<void>('write_request_cache', { value: serializeSharedCache() });
@@ -166,61 +173,43 @@ export function initializeSharedRequestCache(): Promise<void> {
   return sharedCacheInitializationPromise;
 }
 
-async function readPersistentRequest(key: string): Promise<PersistentRequestCacheEntry | null> {
-  await initializeSharedRequestCache();
-  const database = await openPersistentCacheDatabase();
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(PERSISTENT_CACHE_STORE, 'readwrite');
-    const store = transaction.objectStore(PERSISTENT_CACHE_STORE);
-    const request = store.get(key);
-    const now = Date.now();
-    let result: PersistentRequestCacheEntry | null = null;
-
-    request.onsuccess = () => {
-      const entry = (request.result as PersistentRequestCacheEntry | undefined) ?? null;
-      result = entry;
-      if (entry && entry.expiresAt > now && entry.storedAt < now) {
-        result = { ...entry, storedAt: now };
-        store.put(result);
-      }
-    };
-    request.onerror = () => reject(request.error ?? new Error('Could not read the response cache.'));
-    transaction.oncomplete = () => {
-      if (result && sharedCacheEntries) {
-        sharedCacheEntries.set(result.key, result);
-        scheduleSharedCacheSave();
-      }
-      resolve(result);
-    };
-    transaction.onerror = () => reject(transaction.error ?? new Error('Could not refresh response cache recency.'));
-    transaction.onabort = () => reject(transaction.error ?? new Error('Response cache recency update was aborted.'));
-  });
+/**
+ * Collects changed entries and saves them to IndexedDB in one readwrite transaction.
+ * A readwrite transaction blocks all other transactions on the store, so one
+ * transaction for each cache hit or write made long lists of rating badges slow.
+ */
+function queuePersistentWrite(entry: PersistentRequestCacheEntry, maxEntries: number): Promise<void> {
+  pendingPersistentWrites.set(entry.key, entry);
+  pendingPersistentWriteMaxEntries = Math.min(pendingPersistentWriteMaxEntries, maxEntries);
+  if (!pendingPersistentWritePromise) {
+    pendingPersistentWritePromise = new Promise<void>((resolve, reject) => {
+      window.setTimeout(() => {
+        const entries = [...pendingPersistentWrites.values()];
+        const batchMaxEntries = pendingPersistentWriteMaxEntries;
+        pendingPersistentWrites.clear();
+        pendingPersistentWriteMaxEntries = Number.POSITIVE_INFINITY;
+        pendingPersistentWritePromise = null;
+        persistentWriteChain = persistentWriteChain
+          .catch(() => undefined)
+          .then(() => commitPersistentWrites(entries, batchMaxEntries))
+          .then(resolve, reject);
+      }, PERSISTENT_WRITE_BATCH_DELAY_MS);
+    });
+  }
+  return pendingPersistentWritePromise;
 }
 
-async function writePersistentRequest<T>(
-  key: string,
-  value: T,
-  expiresAt: number,
-  maxEntries: number,
-): Promise<void> {
-  return writePersistentRequests([{ key, value }], expiresAt, maxEntries);
-}
-
-async function writePersistentRequests<T>(
-  entries: Array<{ key: string; value: T }>,
-  expiresAt: number,
+async function commitPersistentWrites(
+  entries: PersistentRequestCacheEntry[],
   maxEntries: number,
 ): Promise<void> {
   if (entries.length === 0) return;
-  await initializeSharedRequestCache();
   const database = await openPersistentCacheDatabase();
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(PERSISTENT_CACHE_STORE, 'readwrite');
     const store = transaction.objectStore(PERSISTENT_CACHE_STORE);
     const now = Date.now();
-    for (const { key, value } of entries) {
-      store.put({ key, value, expiresAt, storedAt: now } satisfies PersistentRequestCacheEntry);
-    }
+    for (const entry of entries) store.put(entry);
 
     const cursorRequest = store.index('storedAt').openCursor();
     cursorRequest.onsuccess = () => {
@@ -251,14 +240,73 @@ async function writePersistentRequests<T>(
     transaction.onerror = () => reject(transaction.error ?? new Error('Could not write the response cache.'));
     transaction.onabort = () => reject(transaction.error ?? new Error('Response cache write was aborted.'));
   });
+}
+
+function readIndexedPersistentRequest(
+  database: IDBDatabase,
+  key: string,
+): Promise<PersistentRequestCacheEntry | null> {
+  return new Promise((resolve, reject) => {
+    const request = database.transaction(PERSISTENT_CACHE_STORE, 'readonly')
+      .objectStore(PERSISTENT_CACHE_STORE)
+      .get(key);
+    request.onsuccess = () => {
+      const entry = request.result as unknown;
+      resolve(isPersistentRequestCacheEntry(entry) ? entry : null);
+    };
+    request.onerror = () => reject(request.error ?? new Error('Could not read the response cache.'));
+  });
+}
+
+async function readPersistentRequest(key: string): Promise<PersistentRequestCacheEntry | null> {
+  await initializeSharedRequestCache();
+  // After synchronization the memory copy holds every entry, so a hit or a miss
+  // needs no IndexedDB transaction. IndexedDB is read only if synchronization failed.
+  let entry = sharedCacheEntries?.get(key) ?? null;
+  if (!entry && !sharedCacheComplete) {
+    entry = await readIndexedPersistentRequest(await openPersistentCacheDatabase(), key);
+  }
+  if (!entry) return null;
+
+  const now = Date.now();
+  if (entry.expiresAt > now && entry.storedAt < now) {
+    // Recency is saved in the background so that a cache hit does not wait for a disk write.
+    entry = { ...entry, storedAt: now };
+    sharedCacheEntries?.set(key, entry);
+    scheduleSharedCacheSave();
+    queuePersistentWrite(entry, DEFAULT_MAX_ENTRIES)
+      .catch((error) => console.warn('Could not refresh response cache recency:', error));
+  }
+  return entry;
+}
+
+async function writePersistentRequest<T>(
+  key: string,
+  value: T,
+  expiresAt: number,
+  maxEntries: number,
+): Promise<void> {
+  return writePersistentRequests([{ key, value }], expiresAt, maxEntries);
+}
+
+async function writePersistentRequests<T>(
+  entries: Array<{ key: string; value: T }>,
+  expiresAt: number,
+  maxEntries: number,
+): Promise<void> {
+  if (entries.length === 0) return;
+  await initializeSharedRequestCache();
+  const storedAt = Date.now();
+  const stored = entries.map(({ key, value }) => (
+    { key, value, expiresAt, storedAt } satisfies PersistentRequestCacheEntry
+  ));
+  // The memory copy changes first, so that other readers see the value before the disk write ends.
   if (sharedCacheEntries) {
-    const storedAt = Date.now();
-    for (const { key, value } of entries) {
-      sharedCacheEntries.set(key, { key, value, expiresAt, storedAt });
-    }
+    for (const entry of stored) sharedCacheEntries.set(entry.key, entry);
     pruneSharedCacheEntries(maxEntries, true);
     scheduleSharedCacheSave();
   }
+  await Promise.all(stored.map((entry) => queuePersistentWrite(entry, maxEntries)));
 }
 
 function pruneRequestCache(maxEntries: number): void {
@@ -354,11 +402,9 @@ export function getPersistentlyCachedRequest<T>(
     const resolvedTtlMs = typeof ttlMs === 'function' ? ttlMs(value) : ttlMs;
     const expiresAt = Date.now() + Math.max(0, resolvedTtlMs);
     cacheEntry.expiresAt = expiresAt;
-    try {
-      await writePersistentRequest(key, value, expiresAt, maxEntries);
-    } catch (error) {
-      console.warn('Could not persist a cached response:', error);
-    }
+    // The caller gets the value now. The disk write continues in the background.
+    void writePersistentRequest(key, value, expiresAt, maxEntries)
+      .catch((error) => console.warn('Could not persist a cached response:', error));
     return value;
   })().catch((error) => {
     if (requestCache.get(memoryKey) === cacheEntry) requestCache.delete(memoryKey);
