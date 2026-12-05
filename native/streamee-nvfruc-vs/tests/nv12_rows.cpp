@@ -23,7 +23,8 @@ int main() {
                             for (int x = 0; x < width; ++x)
                                 expected[target_offset + y * target_stride + x] =
                                     source[source_offset + y * source_stride * direction + x];
-                        nv12::copy_plane(source.data() + source_offset, source_stride * direction,
+                        nv12::copy_plane(source.data() + source_offset,
+                                         static_cast<std::ptrdiff_t>(source_stride) * direction,
                                          actual.data() + target_offset, target_stride, width, height);
                         if (actual != expected) return 3;
                         ++plane_cases;
