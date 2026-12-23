@@ -44,6 +44,7 @@ import {
   shouldAutoSkipIntroDbSegment,
   validateIntroDbSegment,
 } from '../../services/introdb';
+import { createDetectedSegmentPublisher } from '../../services/detected-segment-publisher';
 import { logger } from '../../services/logger';
 import {
   buildSegmentFeedbackKey,
@@ -1828,7 +1829,6 @@ const Player: React.FC = () => {
       scheduledAt: number;
       renderedAt: number | null;
     } | null = null;
-    let lastPublishedDetectedSegmentsSignature = '';
     type SegmentBoundaryTimerState = {
       timerId: number;
       generation: number;
@@ -1843,9 +1843,25 @@ const Player: React.FC = () => {
       return;
     }
 
+    const publishDetectedSegments = createDetectedSegmentPublisher<PlayerDetectedSegment>({
+      send: (segments, filename) => (
+        window.electronAPI.player.setDetectedSegments(segments, filename)
+      ),
+      currentFilename: async () => {
+        const playerInfo = await window.electronAPI.getPlayerInfo();
+        return playerInfo.connected && typeof playerInfo.filename === 'string'
+          ? playerInfo.filename
+          : null;
+      },
+      isDisposed: () => disposed,
+      onFailure: (error) => {
+        console.debug('[Episode Segments] Could not publish detected segments to MPV', error);
+      },
+    });
     const publishDetectedSegmentsToPlayer = (
       filename: string,
       resolved: Array<readonly [PlayerDetectedSegment['kind'], IntroDbSegment | null]>,
+      isSameEpisode: (filename: string) => boolean,
     ) => {
       const segments = resolved.flatMap(([kind, segment]) => segment ? [{
         kind,
@@ -1853,17 +1869,7 @@ const Player: React.FC = () => {
         end_sec: segment.end_sec,
         source: segment.source,
       }] : []);
-      const signature = JSON.stringify([filename, segments]);
-      if (signature === lastPublishedDetectedSegmentsSignature) return;
-      lastPublishedDetectedSegmentsSignature = signature;
-      void window.electronAPI.player.setDetectedSegments(segments, filename).catch((error) => {
-        if (lastPublishedDetectedSegmentsSignature === signature) {
-          lastPublishedDetectedSegmentsSignature = '';
-        }
-        if (!disposed) {
-          console.debug('[Episode Segments] Could not publish detected segments to MPV', error);
-        }
-      });
+      void publishDetectedSegments(filename, segments, isSameEpisode);
     };
 
     const cancelSegmentBoundaryTimer = (reason: string) => {
@@ -4335,7 +4341,10 @@ const Player: React.FC = () => {
           ['intro', resolvedIntro],
           ['recap', resolvedRecap],
           ['outro', resolvedOutro],
-        ]);
+        ], (currentFilename) => {
+          const current = resolveIntroDbEpisode(currentFilename);
+          return current?.season === episode.season && current.episode === episode.episode;
+        });
 
         if (!resolvedIntro) {
           await maybeShowSegmentFeedbackPrompt(

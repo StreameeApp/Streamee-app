@@ -60,7 +60,16 @@ test('Up Next waits for startup Trakt sync to settle before scanning', () => {
   assert.match(boardSource, /if \(startupTraktSyncState === 'running'\)/);
   assert.match(boardSource, /board\.up_next_refresh\.deferred/);
   assert.match(boardSource, /UP_NEXT_PENDING_SYNC_GRACE_MS = 5_000/);
-  assert.match(boardSource, /UP_NEXT_SETTLED_REFRESH_DELAY_MS = 1_200/);
+  assert.match(boardSource, /UP_NEXT_SETTLED_REFRESH_DELAY_MS = 250/);
+});
+
+test('Up Next publishes changed shows before the full history scan', () => {
+  assert.match(boardSource, /UP_NEXT_PRIORITY_CANDIDATE_LIMIT = 4/);
+  assert.match(boardSource, /previousUpNextById\.get\(`tv:\$\{show\.tmdbId\}`\)\?\.pausedAt !== show\.lastWatchedAt/);
+  assert.match(boardSource, /await Promise\.all\(priorityCandidates\.map\(resolveCandidate\)\)/);
+  assert.match(boardSource, /upNextCandidates\.filter\(\(show\) => !priorityTmdbIds\.has\(show\.tmdbId\)\)/);
+  // A finished episode replaces an up-next card that is at or before it.
+  assert.match(boardSource, /!finished \|\| !isEpisodeAtOrBefore\(item, finished\)/);
 });
 
 test('DEV Up Next diagnostics identify every title cache decision and lookup boundary', () => {

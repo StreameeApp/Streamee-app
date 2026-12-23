@@ -4,6 +4,14 @@ const SHARED_STORAGE_SETTING_KEY = 'sharedRendererStorageV1';
 const LOCAL_BACKUP_KEY = 'streamee-shared-storage-backup-v1';
 const PATCH_FLAG = '__streameeSharedStoragePatchedV1';
 const STARTUP_SYNC_TIMEOUT_MS = 3_000;
+// Local time of the newest change in this origin. It has no "streamee-" prefix
+// because it must not be part of the snapshot.
+const LOCAL_CHANGE_KEY = 'shared-storage-changed-at-v1';
+const SAVE_DELAY_MS = 1_000;
+// Playback changes the store every few seconds, and each save writes the whole
+// snapshot (about 1 MB). WebView2 also writes localStorage to disk late, so a
+// power failure can lose the changes of this interval.
+const SAVE_MIN_INTERVAL_MS = 30_000;
 
 const withStartupTimeout = <T>(operation: Promise<T>): Promise<T> => new Promise((resolve, reject) => {
   const timeoutId = window.setTimeout(() => {
@@ -46,11 +54,23 @@ const readSharedEntries = (): Record<string, string> => {
   return entries;
 };
 
-const serializeSnapshot = (): string => JSON.stringify({
+const serializeSnapshot = (entries = readSharedEntries()): string => JSON.stringify({
   version: 1,
   updatedAt: new Date().toISOString(),
-  entries: readSharedEntries(),
+  entries,
 } satisfies SharedStorageSnapshot);
+
+// The app can stop before the last changes reach the snapshot. This origin's
+// data is then the newer copy and must not be replaced.
+const localChangesAreNewer = (
+  localEntries: Record<string, string>,
+  snapshot: SharedStorageSnapshot,
+): boolean => {
+  if (Object.keys(localEntries).length === 0) return false;
+  const changedAt = Date.parse(localStorage.getItem(LOCAL_CHANGE_KEY) ?? '');
+  const savedAt = Date.parse(snapshot.updatedAt);
+  return Number.isFinite(changedAt) && (!Number.isFinite(savedAt) || changedAt > savedAt);
+};
 
 const parseSnapshot = (raw: string): SharedStorageSnapshot | null => {
   try {
@@ -122,6 +142,8 @@ const installStorageMirror = () => {
   const originalClear = Storage.prototype.clear;
   let saveTimer: number | null = null;
   let writeChain: Promise<unknown> = Promise.resolve();
+  let lastSaveAt = Number.NEGATIVE_INFINITY;
+  let lastSavedEntries: string | null = null;
 
   const flushSave = () => {
     if (saveTimer !== null) {
@@ -129,22 +151,30 @@ const installStorageMirror = () => {
       saveTimer = null;
     }
 
-    const value = serializeSnapshot();
+    const entries = readSharedEntries();
+    const serializedEntries = JSON.stringify(entries);
+    if (serializedEntries === lastSavedEntries) return;
+    lastSavedEntries = serializedEntries;
+    lastSaveAt = Date.now();
+
+    const value = serializeSnapshot(entries);
     writeChain = writeChain
       .catch(() => undefined)
       .then(() => invoke<void>('set_setting', { key: SHARED_STORAGE_SETTING_KEY, value }))
-      .catch((error) => console.error('[Storage] Failed to save AppData snapshot:', error));
+      .catch((error) => {
+        // Let the next change write these entries again.
+        lastSavedEntries = null;
+        console.error('[Storage] Failed to save AppData snapshot:', error);
+      });
   };
 
-  const scheduleSave = (delay = 50) => {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-    }
+  const scheduleSave = () => {
+    originalSetItem.call(window.localStorage, LOCAL_CHANGE_KEY, new Date().toISOString());
+    // Keep a pending timer: more changes must not delay the save.
+    if (saveTimer !== null) return;
 
-    saveTimer = window.setTimeout(() => {
-      saveTimer = null;
-      flushSave();
-    }, delay);
+    const delay = Math.max(SAVE_DELAY_MS, lastSaveAt + SAVE_MIN_INTERVAL_MS - Date.now());
+    saveTimer = window.setTimeout(flushSave, delay);
   };
 
   Storage.prototype.setItem = function setItem(key: string, value: string) {
@@ -181,7 +211,7 @@ export const initializeSharedRendererStorage = async () => {
     );
     const sharedSnapshot = rawSnapshot ? parseSnapshot(rawSnapshot) : null;
 
-    if (sharedSnapshot) {
+    if (sharedSnapshot && !localChangesAreNewer(localEntries, sharedSnapshot)) {
       if (!entriesMatch(localEntries, sharedSnapshot.entries)) {
         saveOriginBackupOnce(localEntries);
         replaceSharedEntries(sharedSnapshot.entries);

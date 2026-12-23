@@ -24,6 +24,7 @@ const MIN_PROVIDER_RETRY_MS = 5 * 60 * 1000;
 const MAX_PROVIDER_RETRY_MS = 60 * 60 * 1000;
 const PROBE_SPACING_MS = 1500;
 const MAX_SAVED_ITEMS = 500;
+const MAX_ADDONS_PER_PROBE = 3;
 
 interface SavedItemProbe {
   checkedAt: number;
@@ -200,49 +201,76 @@ async function probeItem(item: MetaPreview): Promise<void> {
   const addons = availableAddons(target, state);
   if (addons.length === 0) return;
 
-  const addon = selectRotatingAddon(addons, target.key, saved?.lastInstallationId);
+  const first = selectRotatingAddon(addons, target.key, saved?.lastInstallationId);
+  const firstIndex = addons.indexOf(first);
+  // Start with the rotating add-on, then try the others: one add-on often lists only one
+  // release for a title, and the consensus needs two matching releases.
+  const order = [...addons.slice(firstIndex), ...addons.slice(0, firstIndex)]
+    .slice(0, MAX_ADDONS_PER_PROBE);
   const now = Date.now();
   state.items[target.key] = {
     ...saved,
-    lastInstallationId: addon.installationId,
+    lastInstallationId: first.installationId,
     attemptedAt: now,
   };
   writeState(state);
 
-  try {
-    const observations = await probeInstalledAddonStreams({
-      installationId: addon.installationId,
-      mediaType: target.item.type,
-      contentId: target.contentId,
-    });
-    if (!shouldProbeAddonReleaseQuality(target.item)) return;
-    const classified = mergeAddonReleaseQualityObservations(
-      target.item,
-      observations,
-      { season: target.season, episode: target.episode },
-    );
-    const nextState = readState();
-    nextState.items[target.key] = {
+  const pooled: Awaited<ReturnType<typeof probeInstalledAddonStreams>> = [];
+  let classified = 0;
+  let succeeded = 0;
+  let lastInstallationId = first.installationId;
+  for (let index = 0; index < order.length; index += 1) {
+    const addon = order[index];
+    if (index > 0) {
+      if (!shouldProbeAddonReleaseQuality(target.item) || getXrelQualitySnapshot().backgroundPaused) break;
+      await wait(PROBE_SPACING_MS);
+    }
+    lastInstallationId = addon.installationId;
+    try {
+      const observations = await probeInstalledAddonStreams({
+        installationId: addon.installationId,
+        mediaType: target.item.type,
+        contentId: target.contentId,
+      });
+      succeeded += 1;
+      const failureState = readState();
+      if (failureState.providers[addon.installationId]) {
+        delete failureState.providers[addon.installationId];
+        writeState(failureState);
+      }
+      if (!shouldProbeAddonReleaseQuality(target.item)) return;
+      pooled.push(...observations);
+      if (observations.length === 0) continue;
+      classified = mergeAddonReleaseQualityObservations(
+        target.item,
+        pooled,
+        { season: target.season, episode: target.episode },
+      );
+      if (classified > 0) break;
+    } catch (error) {
+      const failureState = readState();
+      recordProviderFailure(failureState, addon.installationId);
+      writeState(failureState);
+      console.warn(`[Add-on release probes] ${addon.manifest.name} probe failed:`, error);
+    }
+  }
+
+  const nextState = readState();
+  nextState.items[target.key] = succeeded > 0
+    ? {
       checkedAt: Date.now(),
       found: classified > 0,
-      lastInstallationId: addon.installationId,
+      lastInstallationId,
       attemptedAt: now,
-    };
-    delete nextState.providers[addon.installationId];
-    writeState(nextState);
-  } catch (error) {
-    const nextState = readState();
-    nextState.items[target.key] = {
+    }
+    : {
       ...(nextState.items[target.key] ?? saved),
       checkedAt: saved?.checkedAt ?? 0,
       found: saved?.found ?? false,
-      lastInstallationId: addon.installationId,
+      lastInstallationId,
       attemptedAt: now,
     };
-    recordProviderFailure(nextState, addon.installationId);
-    writeState(nextState);
-    console.warn(`[Add-on release probes] ${addon.manifest.name} probe failed:`, error);
-  }
+  writeState(nextState);
 }
 
 async function runWorker(): Promise<void> {

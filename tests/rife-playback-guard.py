@@ -1031,5 +1031,38 @@ class VapourSynthGuardTests(unittest.TestCase):
         self.assertEqual(shown, [False, True] * 3)
 
 
+class StartupFailureReportTests(unittest.TestCase):
+    """A model that fails to start leaves a report so Streamee can load it again."""
+
+    def setUp(self):
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        names = {"report_startup_failure", "clear_startup_failure"}
+        definitions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        self.assertEqual(len(definitions), 2)
+        self.namespace = {"os": os, "json": json, "tempfile": tempfile, "wall_time": lambda: 1000.5}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(SCRIPT), "exec"), self.namespace)
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def test_failure_is_reported_and_cleared_for_the_player_process(self):
+        path = self.namespace["report_startup_failure"](
+            RuntimeError("operator (): enqueue error"), directory=self.directory.name, pid=4321)
+        self.assertEqual(Path(path).name, "streamee-rife-4321-failed.json")
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.assertEqual(report, {"pid": 4321, "failedAt": 1000.5, "error": "operator (): enqueue error"})
+        self.assertFalse(Path(path + ".tmp").exists())
+        self.namespace["clear_startup_failure"](directory=self.directory.name, pid=4321)
+        self.assertFalse(Path(path).exists())
+        # Nothing to clear is not an error.
+        self.namespace["clear_startup_failure"](directory=self.directory.name, pid=4321)
+
+    def test_build_failure_writes_the_report_before_mpv_disables_the_filter(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        build = source[source.index("try:\n    smooth = RIFE("):source.index("if stage_clock:\n    smooth = stage_clock.stamp(smooth, \"rife\")")]
+        self.assertIn("report_startup_failure(error)", build)
+        self.assertIn("raise\n", build)
+        self.assertIn("clear_startup_failure()", build)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

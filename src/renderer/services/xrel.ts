@@ -33,7 +33,9 @@ const XREL_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 const XREL_INITIAL_BACKFILL_PAGES = 10;
 const XREL_MAX_INCREMENTAL_PAGES = 10;
 const XREL_PAGE_SIZE = 100;
-const XREL_MAX_CACHED_ENTRIES = 7500;
+const XREL_MAX_CACHED_ENTRIES = 10000;
+const XREL_MAX_LOOKUP_ENTRIES = 4500;
+const XREL_MAX_LOOKUP_TITLES = 2500;
 const XREL_MAX_SEEN_RELEASES = 10000;
 const XREL_SEARCH_WINDOW_MS = 5000;
 const XREL_SEARCHES_PER_WINDOW = 2;
@@ -144,6 +146,8 @@ interface XrelTitleEntry extends Omit<XrelQualityBadge, 'matchMethod'> {
   title: string;
   year?: string;
   imdbId?: string;
+  /** When a title lookup (not the feed) last confirmed this entry. Used only to decide what the cache keeps. */
+  lookedUpAt?: number;
 }
 
 interface XrelReleaseCache {
@@ -858,6 +862,8 @@ function mergeSameScope(
   const isNewUpgrade = trackUpgrade && candidate.rank > current.rank;
   return {
     ...preferred,
+    // Keep the latest title lookup time, also when a feed release wins, so that trimming keeps the entry.
+    lookedUpAt: Math.max(preferred.lookedUpAt ?? 0, alternate.lookedUpAt ?? 0) || undefined,
     imdbId: preferred.imdbId ?? alternate.imdbId,
     year: preferred.year ?? alternate.year,
     previousLabel: isNewUpgrade
@@ -875,6 +881,66 @@ function upgradeScopeKey(entry: Pick<XrelTitleEntry, 'mediaType' | 'season' | 'e
 
 function upgradeTitleKey(entry: Pick<XrelTitleEntry, 'mediaType' | 'title' | 'year' | 'season' | 'episode'>): string {
   return `${upgradeScopeKey(entry)}:${xrelTitleYearKey(entry.title, entry.year)}`;
+}
+
+function isLookupEntry(entry: Pick<XrelTitleEntry, 'provider' | 'lookupTier' | 'lookedUpAt'>): boolean {
+  return entry.provider !== 'xrel' || entry.lookupTier !== 'feed' || !!entry.lookedUpAt;
+}
+
+function lookupRetainedAt(entry: Pick<XrelTitleEntry, 'verifiedAt' | 'lookedUpAt'>): number {
+  return entry.lookedUpAt ?? entry.verifiedAt ?? 0;
+}
+
+/**
+ * Trims the release cache without losing the badges of titles that the user's catalogs asked for.
+ * The xREL feed adds a few hundred releases each day, mostly for titles that no catalog shows.
+ * A trim by release date alone dropped every older title lookup (an srrDB hit for a 2019 film was
+ * gone in the same merge), so title lookups now have their own share, ordered by when they were verified.
+ */
+export function trimXrelCacheEntries<T extends Pick<XrelTitleEntry,
+  'provider' | 'lookupTier' | 'verifiedAt' | 'updatedAt' | 'rank' | 'previousLabel' | 'upgradedAt'
+  | 'mediaType' | 'imdbId' | 'xrelId' | 'language' | 'lookedUpAt'>>(
+  entries: T[],
+  now = Date.now(),
+  limits: { maxEntries?: number; maxLookupEntries?: number; maxLookupTitles?: number } = {},
+): T[] {
+  const maxEntries = limits.maxEntries ?? XREL_MAX_CACHED_ENTRIES;
+  const maxLookupEntries = Math.min(maxEntries, limits.maxLookupEntries ?? XREL_MAX_LOOKUP_ENTRIES);
+  const maxLookupTitles = Math.min(maxLookupEntries, limits.maxLookupTitles ?? XREL_MAX_LOOKUP_TITLES);
+  if (entries.length <= maxEntries) return entries;
+
+  const byRecentVerification = (left: T, right: T) => (
+    Number(hasActiveUpgrade(right, now)) - Number(hasActiveUpgrade(left, now))
+    || lookupRetainedAt(right) - lookupRetainedAt(left)
+    || right.updatedAt - left.updatedAt
+  );
+  const lookupEntries = entries.filter(isLookupEntry);
+  const bestByTitle = new Map<string, T>();
+  for (const entry of lookupEntries) {
+    const key = `${entry.mediaType}:${entry.imdbId ?? entry.xrelId}:${entry.language}`;
+    const current = bestByTitle.get(key);
+    if (!current
+      || entry.rank > current.rank
+      || (entry.rank === current.rank && lookupRetainedAt(entry) > lookupRetainedAt(current))) {
+      bestByTitle.set(key, entry);
+    }
+  }
+  const kept = new Set<T>([...bestByTitle.values()].sort(byRecentVerification).slice(0, maxLookupTitles));
+  for (const entry of [...lookupEntries].sort(byRecentVerification)) {
+    if (kept.size >= maxLookupEntries) break;
+    kept.add(entry);
+  }
+  const feedEntries = entries
+    .filter((entry) => !isLookupEntry(entry))
+    .sort((left, right) => (
+      Number(hasActiveUpgrade(right, now)) - Number(hasActiveUpgrade(left, now))
+      || right.updatedAt - left.updatedAt
+    ));
+  for (const entry of feedEntries) {
+    if (kept.size >= maxEntries) break;
+    kept.add(entry);
+  }
+  return entries.filter((entry) => kept.has(entry));
 }
 
 function addBest(map: Map<string, XrelTitleEntry>, key: string, entry: XrelTitleEntry): void {
@@ -1104,6 +1170,7 @@ function mergeReleases(
       provider,
       lookupTier,
       verifiedAt: Date.now(),
+      lookedUpAt: lookupTier === 'feed' ? undefined : Date.now(),
       cacheKey,
       xrelId: release.ext_info.id,
       mediaType,
@@ -1139,13 +1206,7 @@ function mergeReleases(
     classifiedCount += 1;
   }
 
-  const now = Date.now();
-  cache.entries = [...entriesByCacheKey.values()]
-    .sort((left, right) => (
-      Number(hasActiveUpgrade(right, now)) - Number(hasActiveUpgrade(left, now))
-      || right.updatedAt - left.updatedAt
-    ))
-    .slice(0, XREL_MAX_CACHED_ENTRIES);
+  cache.entries = trimXrelCacheEntries([...entriesByCacheKey.values()]);
   cache.seenReleaseIds = [...seenReleaseIds].slice(-XREL_MAX_SEEN_RELEASES);
   rebuildIndexes();
   return classifiedCount;

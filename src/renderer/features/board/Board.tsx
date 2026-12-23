@@ -102,7 +102,11 @@ let boardCatalogSnapshotSourceKey = 'tmdb';
 const CONTINUE_VIEW_REFRESH_TTL_MS = 6 * 60 * 60 * 1000;
 const UP_NEXT_DIAGNOSTIC_SHOW_LIMIT = 10;
 const UP_NEXT_PENDING_SYNC_GRACE_MS = 5_000;
-const UP_NEXT_SETTLED_REFRESH_DELAY_MS = 1_200;
+const UP_NEXT_SETTLED_REFRESH_DELAY_MS = 250;
+// Shows whose watch state changed since the last view are resolved first and
+// published on their own, so a just-finished episode does not wait for the
+// whole watch history to resolve.
+const UP_NEXT_PRIORITY_CANDIDATE_LIMIT = 4;
 const BOARD_CATALOG_ITEM_LIMIT = 20;
 const ADDON_RELEASE_PROBE_RECHECK_MS = 12 * 60 * 60 * 1000;
 
@@ -214,6 +218,26 @@ function isWatchedSeriesResume(item: ContinueWatchingItem, watchedEpisodeKeys: S
   }
 
   return watchedEpisodeKeys.has(getEpisodeKey(tmdbId, item.season, item.episode));
+}
+
+function isEpisodeAtOrBefore(
+  item: Pick<ContinueWatchingViewItem, 'season' | 'episode'>,
+  reference: Pick<ContinueWatchingViewItem, 'season' | 'episode'>,
+): boolean {
+  if (
+    typeof item.season !== 'number' || typeof item.episode !== 'number'
+    || typeof reference.season !== 'number' || typeof reference.episode !== 'number'
+  ) {
+    return false;
+  }
+  return item.season < reference.season
+    || (item.season === reference.season && item.episode <= reference.episode);
+}
+
+function dedupeAndSortContinueView(items: ContinueWatchingViewItem[]): ContinueWatchingViewItem[] {
+  return items
+    .filter((item, index, array) => array.findIndex((candidate) => candidate.metaId === item.metaId) === index)
+    .sort((a, b) => parseTimestamp(b.pausedAt) - parseTimestamp(a.pausedAt));
 }
 
 function formatEpisodeLabel(item: Pick<ContinueWatchingViewItem, 'season' | 'episode'>): string {
@@ -936,16 +960,32 @@ const Board: React.FC = () => {
         settle_delay_ms: refreshDelayMs,
       }, 'board.tmdb_up_next');
 
-      if (isCurrentRefresh()) {
-        const existingUpNext = useStore.getState().continueWatchingView
-          .filter((item) => item.source === 'up-next')
-          .filter((item) => !resumeShowIds.has(parseTmdbId(item.metaId) ?? -1));
-        setContinueWatchingView(
-          [...resumeItems, ...existingUpNext, ...watchedSeriesResumeItems]
-            .filter((item, index, array) => array.findIndex((candidate) => candidate.metaId === item.metaId) === index)
-            .sort((a, b) => parseTimestamp(b.pausedAt) - parseTimestamp(a.pausedAt))
-        );
-      }
+      const previousUpNext = useStore.getState().continueWatchingView
+        .filter((item) => item.source === 'up-next');
+      const previousUpNextById = new Map(previousUpNext.map((item) => [item.metaId, item]));
+      const watchedSeriesResumeById = new Map(watchedSeriesResumeItems.map((item) => [item.metaId, item]));
+      // An up-next card that points at (or before) the episode just finished is
+      // out of date: the finished episode must replace it at once.
+      const existingUpNext = previousUpNext
+        .filter((item) => !resumeShowIds.has(parseTmdbId(item.metaId) ?? -1))
+        .filter((item) => {
+          const finished = watchedSeriesResumeById.get(item.metaId);
+          return !finished || !isEpisodeAtOrBefore(item, finished);
+        });
+      const publishProvisionalView = (
+        resolvedUpNext: ContinueWatchingViewItem[],
+        resolvedShowIds: Set<string>,
+      ) => {
+        if (!isCurrentRefresh()) return;
+        setContinueWatchingView(dedupeAndSortContinueView([
+          ...resumeItems,
+          ...resolvedUpNext,
+          ...existingUpNext.filter((item) => !resolvedShowIds.has(item.metaId)),
+          ...watchedSeriesResumeItems.filter((item) => !resolvedShowIds.has(item.metaId)),
+        ]));
+      };
+
+      publishProvisionalView([], new Set());
 
       const resolvedEpisodes: Array<{
         show: typeof upNextCandidates[number];
@@ -1013,52 +1053,107 @@ const Board: React.FC = () => {
           cancellation_stage: cancellationStage,
         }, 'board.tmdb_up_next');
       };
+      type UpNextCandidate = typeof upNextCandidates[number];
+      const resolveCandidate = async (show: UpNextCandidate) => {
+        const resolution = await findNextAvailableEpisode(show, watchedEpisodeKeys);
+        resolvedEpisodes.push({
+          show,
+          ...resolution,
+        });
+        if (import.meta.env.DEV) {
+          const resolutionStatus = !isCurrentRefresh()
+            ? 'cancelled'
+            : resolution.failed
+              ? 'failed'
+              : resolution.cacheHit
+                ? 'cache_hit'
+                : resolution.nextEpisode
+                  ? 'resolved'
+                  : 'no_result';
+          logger.debug('board.up_next_title.resolved', '[TMDB Up Next] Title resolution recorded', {
+            request_id: refreshRequestId,
+            status: resolutionStatus,
+            title: show.title,
+            tmdb_id: show.tmdbId,
+            cache_key: `board:up-next:v3:${show.tmdbId}:s${show.latestSeason}:e${show.latestEpisode}`,
+            cache_state: resolution.cacheState,
+            cache_hit: resolution.cacheHit,
+            watched_season: show.latestSeason,
+            watched_episode: show.latestEpisode,
+            tmdb_lookup_attempted: resolution.seasonListLookups > 0 || resolution.episodeListLookups > 0,
+            season_list_lookups: resolution.seasonListLookups,
+            episode_list_lookups: resolution.episodeListLookups,
+            candidate_season_count: resolution.candidateSeasonCount,
+            resolved_season: resolution.nextEpisode?.season ?? null,
+            resolved_episode: resolution.nextEpisode?.episode ?? null,
+            series_status: resolution.seriesStatus ?? null,
+            in_production: resolution.inProduction ?? null,
+            next_episode_air_date: resolution.nextEpisodeAirDate ?? null,
+            no_result_cache_policy: resolution.noResultCachePolicy ?? null,
+            no_result_cache_ttl_hours: typeof resolution.noResultCacheTtlMs === 'number'
+              ? Math.round(resolution.noResultCacheTtlMs / (60 * 60 * 1000))
+              : null,
+            error_kind: resolution.errorKind ?? null,
+          }, 'board.tmdb_up_next');
+        }
+      };
+      const buildUpNextItem = (
+        show: UpNextCandidate,
+        nextEpisode: { season: number; episode: number },
+        meta?: MetaPreview,
+      ): ContinueWatchingViewItem => {
+        const metaId = `tv:${show.tmdbId}`;
+        const fallback = continueWatching.find((item) => item.metaId === metaId);
+        const previous = previousUpNextById.get(metaId);
+        return {
+          metaId,
+          type: 'series',
+          title: meta?.name || fallback?.title || previous?.title || `TV ${show.tmdbId}`,
+          poster: meta?.poster || fallback?.poster || previous?.poster || '',
+          progress: 0,
+          rating: meta?.rating ?? fallback?.rating ?? previous?.rating,
+          pausedAt: show.lastWatchedAt,
+          episodeId: `${nextEpisode.season}:${nextEpisode.episode}`,
+          season: nextEpisode.season,
+          episode: nextEpisode.episode,
+          source: 'up-next'
+        };
+      };
+
+      // Resolve the shows whose watch state changed first (normally the show
+      // whose episode just finished) and publish them before the full pass.
+      const priorityCandidates = upNextCandidates
+        .filter((show) => previousUpNextById.get(`tv:${show.tmdbId}`)?.pausedAt !== show.lastWatchedAt)
+        .slice(0, UP_NEXT_PRIORITY_CANDIDATE_LIMIT);
+      const priorityTmdbIds = new Set(priorityCandidates.map((show) => show.tmdbId));
+      if (priorityCandidates.length > 0) {
+        await Promise.all(priorityCandidates.map(resolveCandidate));
+        if (!isCurrentRefresh()) {
+          logCancelledRefresh('candidate_resolution');
+          return;
+        }
+        const settledPriority = resolvedEpisodes.filter((item) => !item.failed);
+        const missingPosterIds = settledPriority
+          .filter((item) => item.nextEpisode && !buildUpNextItem(item.show, item.nextEpisode).poster)
+          .map(({ show }) => ({ tmdbId: show.tmdbId, mediaType: 'tv' as const }));
+        const priorityMeta = missingPosterIds.length > 0
+          ? await enrichTmdbItemsById(missingPosterIds).catch(() => [] as MetaPreview[])
+          : [];
+        const priorityMetaById = new Map(priorityMeta.map((item) => [item.id, item]));
+        publishProvisionalView(
+          settledPriority.flatMap(({ show, nextEpisode }) => nextEpisode
+            ? [buildUpNextItem(show, nextEpisode, priorityMetaById.get(`tv:${show.tmdbId}`))]
+            : []),
+          new Set(settledPriority.map(({ show }) => `tv:${show.tmdbId}`)),
+        );
+      }
+
+      const remainingCandidates = upNextCandidates.filter((show) => !priorityTmdbIds.has(show.tmdbId));
       let nextCandidateIndex = 0;
-      const workerCount = Math.min(4, upNextCandidates.length);
+      const workerCount = Math.min(4, remainingCandidates.length);
       const workers = Array.from({ length: workerCount }, async () => {
-        while (isCurrentRefresh() && nextCandidateIndex < upNextCandidates.length) {
-          const show = upNextCandidates[nextCandidateIndex++];
-          const resolution = await findNextAvailableEpisode(show, watchedEpisodeKeys);
-          resolvedEpisodes.push({
-            show,
-            ...resolution,
-          });
-          if (import.meta.env.DEV) {
-            const resolutionStatus = !isCurrentRefresh()
-              ? 'cancelled'
-              : resolution.failed
-                ? 'failed'
-                : resolution.cacheHit
-                  ? 'cache_hit'
-                  : resolution.nextEpisode
-                    ? 'resolved'
-                    : 'no_result';
-            logger.debug('board.up_next_title.resolved', '[TMDB Up Next] Title resolution recorded', {
-              request_id: refreshRequestId,
-              status: resolutionStatus,
-              title: show.title,
-              tmdb_id: show.tmdbId,
-              cache_key: `board:up-next:v3:${show.tmdbId}:s${show.latestSeason}:e${show.latestEpisode}`,
-              cache_state: resolution.cacheState,
-              cache_hit: resolution.cacheHit,
-              watched_season: show.latestSeason,
-              watched_episode: show.latestEpisode,
-              tmdb_lookup_attempted: resolution.seasonListLookups > 0 || resolution.episodeListLookups > 0,
-              season_list_lookups: resolution.seasonListLookups,
-              episode_list_lookups: resolution.episodeListLookups,
-              candidate_season_count: resolution.candidateSeasonCount,
-              resolved_season: resolution.nextEpisode?.season ?? null,
-              resolved_episode: resolution.nextEpisode?.episode ?? null,
-              series_status: resolution.seriesStatus ?? null,
-              in_production: resolution.inProduction ?? null,
-              next_episode_air_date: resolution.nextEpisodeAirDate ?? null,
-              no_result_cache_policy: resolution.noResultCachePolicy ?? null,
-              no_result_cache_ttl_hours: typeof resolution.noResultCacheTtlMs === 'number'
-                ? Math.round(resolution.noResultCacheTtlMs / (60 * 60 * 1000))
-                : null,
-              error_kind: resolution.errorKind ?? null,
-            }, 'board.tmdb_up_next');
-          }
+        while (isCurrentRefresh() && nextCandidateIndex < remainingCandidates.length) {
+          await resolveCandidate(remainingCandidates[nextCandidateIndex++]);
         }
       });
       await Promise.all(workers);
@@ -1078,33 +1173,11 @@ const Board: React.FC = () => {
       }
 
       const enrichedById = new Map(enrichedItems.map((item) => [item.id, item]));
-      const upNextItems: ContinueWatchingViewItem[] = [];
+      const upNextItems = resolvedEpisodes.flatMap(({ show, nextEpisode }) => nextEpisode
+        ? [buildUpNextItem(show, nextEpisode, enrichedById.get(`tv:${show.tmdbId}`))]
+        : []);
 
-      for (const { show, nextEpisode } of resolvedEpisodes) {
-        if (!nextEpisode) {
-          continue;
-        }
-
-        const meta = enrichedById.get(`tv:${show.tmdbId}`);
-        const fallback = continueWatching.find((item) => item.metaId === `tv:${show.tmdbId}`);
-        upNextItems.push({
-          metaId: `tv:${show.tmdbId}`,
-          type: 'series',
-          title: meta?.name || fallback?.title || `TV ${show.tmdbId}`,
-          poster: meta?.poster || fallback?.poster || '',
-          progress: 0,
-          rating: meta?.rating ?? fallback?.rating,
-          pausedAt: show.lastWatchedAt,
-          episodeId: `${nextEpisode.season}:${nextEpisode.episode}`,
-          season: nextEpisode.season,
-          episode: nextEpisode.episode,
-          source: 'up-next'
-        });
-      }
-
-      const merged = [...resumeItems, ...upNextItems]
-        .filter((item, index, array) => array.findIndex((candidate) => candidate.metaId === item.metaId) === index)
-        .sort((a, b) => parseTimestamp(b.pausedAt) - parseTimestamp(a.pausedAt));
+      const merged = dedupeAndSortContinueView([...resumeItems, ...upNextItems]);
 
       if (isCurrentRefresh()) {
         setContinueWatchingView(merged);

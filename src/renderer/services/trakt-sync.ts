@@ -27,6 +27,7 @@ import {
   TraktWatchedMovie
 } from '../services/trakt';
 import { enrichTmdbItemsById } from '../services/tmdb';
+import { isTmdbEpisodeKey, isTmdbMetaId, parseTmdbId } from '../services/trakt-ids';
 import { useStore, MetaPreview, ContinueWatchingItem, PendingTraktHistoryAction, PendingTraktWatchlistAction } from '../store';
 
 export type StartupTraktSyncState = 'pending' | 'running' | 'settled';
@@ -222,11 +223,6 @@ interface TraktPullOptions {
   fullHistory?: boolean;
 }
 
-function parseTmdbId(metaId: string): number {
-  const parts = metaId.split(':');
-  return parseInt(parts[1], 10);
-}
-
 function parseTimestamp(value?: string | null): number {
   if (!value) {
     return 0;
@@ -392,6 +388,8 @@ async function hasTraktAccess(): Promise<boolean> {
 }
 
 async function syncHistoryAction(action: Omit<PendingTraktHistoryAction, 'queuedAt'>): Promise<boolean> {
+  // Add-on items stay local: there is nothing to send, so nothing can fail.
+  if (!isTmdbMetaId(action.metaId)) return true;
   const queuedAction: PendingTraktHistoryAction = {
     ...action,
     queuedAt: new Date().toISOString()
@@ -420,6 +418,7 @@ async function syncHistoryAction(action: Omit<PendingTraktHistoryAction, 'queued
 }
 
 async function syncWatchlistAction(action: Omit<PendingTraktWatchlistAction, 'queuedAt'>): Promise<boolean> {
+  if (!isTmdbMetaId(action.metaId)) return true;
   const queuedAction: PendingTraktWatchlistAction = {
     ...action,
     queuedAt: new Date().toISOString()
@@ -748,8 +747,11 @@ async function syncFromTraktInternal(
     const remoteWatchlistActivityTime = getWatchlistActivityTime(activities);
     if (watchlistChanged && remoteWatchlistActivityTime > 0) {
       const traktIds = new Set(traktWatchlist.map(item => item.id));
+      const notFoundOnTrakt = getTraktSyncNotFound();
       for (const localItem of existingWatchlist) {
         if (traktIds.has(localItem.id)) continue;
+        // Trakt cannot list these items, so their absence is not a delete.
+        if (!isTmdbMetaId(localItem.id) || notFoundOnTrakt.has(localItem.id)) continue;
         const listedAt = parseTimestamp(localItem.listedAt);
         if (listedAt > 0 && listedAt <= remoteWatchlistActivityTime) {
           console.log(`[Sync] Pull watchlist: removing locally ${localItem.id} (missing on Trakt after watchlist activity)`);
@@ -1064,10 +1066,9 @@ async function pushBatchedTraktChanges(
     episodesByShow.set(tmdbId, seasons);
   };
   for (const [key, value] of Object.entries(store.watchedEpisodes)) {
+    if (!isTmdbEpisodeKey(key)) continue;
     const [tmdbId, season, episode] = key.split(':').map(Number);
-    if ([tmdbId, season, episode].every(Number.isFinite)) {
-      addEpisode(tmdbId, season, episode, typeof value === 'string' ? value : undefined);
-    }
+    addEpisode(tmdbId, season, episode, typeof value === 'string' ? value : undefined);
   }
 
   const completedProgress = store.continueWatching.filter(item => item.progress >= 80);
@@ -1188,7 +1189,7 @@ async function verifyTraktPushState(): Promise<boolean> {
 
   const notFoundOnTrakt = getTraktSyncNotFound();
   const missingWatched = store.watched.filter((item) => {
-    if (notFoundOnTrakt.has(item.id)) {
+    if (!isTmdbMetaId(item.id) || notFoundOnTrakt.has(item.id)) {
       return false;
     }
     if (item.type === 'movie') {
@@ -1199,9 +1200,13 @@ async function verifyTraktPushState(): Promise<boolean> {
     return !hasTrackedEpisodes && !remoteShowIds.has(item.id);
   });
   const missingEpisodes = Object.keys(store.watchedEpisodes)
-    .filter((episodeKey) => !remoteEpisodeKeys.has(episodeKey));
+    .filter((episodeKey) => isTmdbEpisodeKey(episodeKey) && !remoteEpisodeKeys.has(episodeKey));
   const missingWatchlist = store.watchlist
-    .filter((item) => !remoteWatchlistIds.has(item.id) && !notFoundOnTrakt.has(item.id));
+    .filter((item) => (
+      isTmdbMetaId(item.id)
+      && !remoteWatchlistIds.has(item.id)
+      && !notFoundOnTrakt.has(item.id)
+    ));
   const pendingActions =
     store.pendingTraktHistory.length +
     store.pendingTraktWatchlist.length;
@@ -1381,7 +1386,7 @@ export async function autoSyncOnStart(onConflict?: (msg: string) => void): Promi
       !hasStartupPushBaseline ||
       store.pendingTraktHistory.length > 0 ||
       store.pendingTraktWatchlist.length > 0 ||
-      store.continueWatching.some((item) => item.progress >= 80);
+      store.continueWatching.some((item) => item.progress >= 80 && isTmdbMetaId(item.metaId));
 
     if (hasPendingStartupPush) {
       console.log('[Sync] Pushing pending local changes to Trakt...');

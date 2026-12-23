@@ -217,12 +217,24 @@ local retry_request
 local check_new_thumb
 local draw
 local request_generation = 0
--- A cache-only request is served from memory/disk or rejected immediately by
--- the local proxy.  Leave enough room for a 4K keyframe decode, but do not
--- blank the seek preview for three seconds when the helper gets stuck after a
--- local cache miss deeper in demuxing.
-local request_timeout_seconds = 1.25
+-- A running helper answers a seek in about 0.1 seconds, so this limit only
+-- catches a helper that is really stuck. A new helper also has to start its
+-- process, open the stream and start the decoder. That takes about 0.4 seconds
+-- when idle, but several seconds when the CPU or GPU is overloaded. If the
+-- limit is too short, each helper is stopped before its first frame, the next
+-- one starts from zero, and no preview can ever appear.
+local request_timeout_seconds = 5
+local cold_start_timeout_seconds = 8
 local retry_cooldown_seconds = 1
+-- True after the current helper has delivered a frame.
+local helper_warm = false
+-- True while a seek could not be written to the helper's pipe.
+local seek_pending = false
+-- After a timeout, decode previews on the CPU for a while: an overloaded or
+-- stalled GPU decoder must not stop the next helper too.
+local software_decode_seconds = 60
+local software_decode_until
+local helper_software_decode = false
 local failed_time
 local failed_at
 local rendered_time
@@ -331,6 +343,10 @@ local unique = mp.utils.getpid()
 
 options.socket = options.socket .. unique
 options.thumbnail = options.thumbnail .. unique
+-- MPV allows only one owner of a pipe name. A stopped helper can hold its pipe
+-- for a short time, so each Windows helper gets a new name. With a shared name
+-- the new helper runs without a pipe and never receives a seek.
+local helper_socket = options.socket
 
 if options.direct_io then
     if os_name == "windows" then
@@ -405,12 +421,12 @@ local function source_is_hdr()
         params_are_hdr(properties["video-out-params"])
 end
 
-local function should_use_fast_preview()
+local function should_use_fast_preview(software_decode)
     local params = source_video_params()
     local width = params and (params["dw"] or params["w"]) or 0
     local height = params and (params["dh"] or params["h"]) or 0
 
-    return math.max(width, height) >= 3000 and source_is_hdr()
+    return math.max(width, height) >= 3000 and (software_decode or source_is_hdr())
 end
 
 -- HDR thumbnails use one precomputed 3D LUT on the small frame. This keeps
@@ -933,12 +949,18 @@ local function spawn(time)
 
     local vid = properties["vid"]
     has_vid = vid or 0
-    fast_preview = should_use_fast_preview()
-    helper_decoder_resize = decoder_resize_config()
-    local helper_hwdec = helper_decoder_resize and "no" or options.hwdec
+    helper_software_decode = software_decode_until ~= nil and mp.get_time() < software_decode_until
+    fast_preview = should_use_fast_preview(helper_software_decode)
+    helper_decoder_resize = not helper_software_decode and decoder_resize_config() or nil
+    local helper_hwdec = (helper_decoder_resize or helper_software_decode) and "no" or options.hwdec
+    helper_warm = false
+    seek_pending = false
 
     helper_generation = helper_generation + 1
     local generation = helper_generation
+    if os_name == "windows" and not options.direct_io then
+        helper_socket = options.socket .. "-" .. generation
+    end
     local args = {
         mpv_path, "--no-config", "--msg-level=all=no", "--pause", "--force-window=no", "--really-quiet", "--no-terminal",
         "--load-scripts=no", "--osc=no", "--ytdl=no",
@@ -968,7 +990,7 @@ local function spawn(time)
     end
 
     if os_name == "windows" or pre_0_33_0 then
-        table.insert(args, "--input-ipc-server="..options.socket)
+        table.insert(args, "--input-ipc-server="..helper_socket)
     elseif not script_written then
         local client_script_path = options.socket..".run"
         local script = io.open(client_script_path, "w+")
@@ -993,11 +1015,12 @@ local function spawn(time)
     spawned = true
     spawn_waiting = true
     thumbfast_log("info", string.format(
-        "helper started: generation=%d request_time=%.3f fast_preview=%s decoder_resize=%s status=started",
+        "helper started: generation=%d request_time=%.3f fast_preview=%s decoder_resize=%s software_decode=%s status=started",
         generation,
         time,
         tostring(fast_preview),
-        helper_decoder_resize and (helper_decoder_resize.decoder..":"..helper_decoder_resize.size) or "off"
+        helper_decoder_resize and (helper_decoder_resize.decoder..":"..helper_decoder_resize.size) or "off",
+        tostring(helper_software_decode)
     ))
 
     local request_id
@@ -1022,6 +1045,8 @@ local function spawn(time)
             -- later hovers cannot seek an exited helper or wait on its timer.
             spawned = false
             spawn_waiting = false
+            helper_warm = false
+            seek_pending = false
             if file then
                 file:close()
                 file = nil
@@ -1146,8 +1171,9 @@ local function spawn(time)
     helper_request_id = request_id
 end
 
+-- Returns false when the helper did not get the command.
 local function run(command)
-    if not spawned then return end
+    if not spawned then return false end
 
     if options.direct_io then
         local hPipe = winapi.C.CreateFileW(winapi.socket_wc, winapi.GENERIC_WRITE, 0, nil, winapi.OPEN_EXISTING, winapi._createfile_pipe_flags, nil)
@@ -1156,9 +1182,10 @@ local function run(command)
             winapi.C.SetNamedPipeHandleState(hPipe, winapi.PIPE_NOWAIT, nil, nil)
             winapi.C.WriteFile(hPipe, buf, #buf + 1, winapi._lpNumberOfBytesWritten, nil)
             winapi.C.CloseHandle(hPipe)
+            return true
         end
 
-        return
+        return false
     end
 
     local command_n = command.."\n"
@@ -1170,19 +1197,22 @@ local function run(command)
             file_bytes = 0
         end
         if not file then
-            file = io.open("\\\\.\\pipe\\"..options.socket, "r+b")
+            file = io.open("\\\\.\\pipe\\"..helper_socket, "r+b")
         end
     elseif pre_0_33_0 then
         subprocess({"/usr/bin/env", "sh", "-c", "echo '" .. command .. "' | socat - " .. options.socket})
-        return
+        return true
     elseif not file then
         file = io.open(options.socket, "r+")
     end
-    if file then
-        file_bytes = file:seek("end")
-        file:write(command_n)
-        file:flush()
-    end
+    if not file then return false end
+    file_bytes = file:seek("end") or file_bytes + #command_n
+    if file:write(command_n) and file:flush() then return true end
+    -- The helper closed its end. Open the pipe again for the next command.
+    file:close()
+    file = nil
+    file_bytes = 0
+    return false
 end
 
 local function terminate_helper()
@@ -1205,6 +1235,8 @@ local function terminate_helper()
     helper_generation = helper_generation + 1
     spawned = false
     spawn_waiting = false
+    helper_warm = false
+    seek_pending = false
     real_w, real_h = nil, nil
 end
 
@@ -1257,7 +1289,10 @@ end
 
 local function seek(fast)
     if issued_seek_time then
-        run("async seek " .. issued_seek_time .. (fast and " absolute+keyframes" or " absolute+exact"))
+        local sent = run("async seek " .. issued_seek_time .. (fast and " absolute+keyframes" or " absolute+exact"))
+        -- A starting helper has no pipe yet, but gets the time from --start.
+        -- A warm helper only gets it here, so the file timer sends it again.
+        seek_pending = helper_warm and not sent
     end
 end
 
@@ -1268,8 +1303,8 @@ request_seek = function()
     seek(fast_preview and allow_fast_seek)
 end
 
-retry_request = function(time)
-    if not show_thumbnail or shutting_down then return end
+-- Starts a helper that owns the request for this time.
+local function begin_request(time)
     spawn(time)
     if not spawned then return end
     last_seek_time = time
@@ -1281,6 +1316,11 @@ retry_request = function(time)
     request_seek()
     if not file_timer:is_enabled() then file_timer:resume() end
     start_request_timer(time)
+end
+
+retry_request = function(time)
+    if not show_thumbnail or shutting_down then return end
+    begin_request(time)
 end
 
 local function same_time(first, second)
@@ -1305,13 +1345,15 @@ local function abandon_request(generation, time)
 
     local elapsed_ms = request_started_at and math.floor((mp.get_time() - request_started_at) * 1000) or -1
     local queued = queued_seek_time
+    local was_software_decode = helper_software_decode
     thumbfast_log("warn", string.format(
-        "preview timed out: generation=%d request_time=%.3f duration_ms=%d status=timeout queued_time=%s last_frame_retained=%s",
+        "preview timed out: generation=%d request_time=%.3f duration_ms=%d status=timeout queued_time=%s last_frame_retained=%s helper_warm=%s",
         generation,
         time,
         elapsed_ms,
         tostring(queued),
-        tostring(rendered_time ~= nil)
+        tostring(rendered_time ~= nil),
+        tostring(helper_warm)
     ))
     request_timer = nil
     failed_time = time
@@ -1323,21 +1365,17 @@ local function abandon_request(generation, time)
     last_seek_time = nil
     request_started_at = nil
 
-    -- The helper can stall after its first local range succeeds but a later
-    -- demuxer range is absent.  Keep the already-rendered frame on screen,
-    -- then immediately service the newest hover request with a clean helper.
+    software_decode_until = mp.get_time() + software_decode_seconds
+
+    -- Keep the rendered frame on screen and service the newest hover with a
+    -- clean helper. Without a newer hover, try the same time once more if the
+    -- decoder changes; the OSC may send no other request while paused.
     -- `spawn()` always re-applies streamee-cache-only=1, so this recovery can
     -- never turn into a CDN request.
-    if queued and not same_time(queued, time) and show_thumbnail and not shutting_down then
-        spawn(queued)
-        if spawned then
-            issued_seek_time = queued
-            queued_seek_time = nil
-            request_started_at = mp.get_time()
-            request_seek()
-            if not file_timer:is_enabled() then file_timer:resume() end
-            start_request_timer(queued)
-        end
+    if queued and not same_time(queued, time) then
+        retry_request(queued)
+    elseif not was_software_decode then
+        retry_request(time)
     end
 end
 
@@ -1345,7 +1383,8 @@ start_request_timer = function(time)
     stop_request_timer()
     request_generation = request_generation + 1
     local generation = request_generation
-    request_timer = mp.add_timeout(request_timeout_seconds, function()
+    local timeout = helper_warm and request_timeout_seconds or cold_start_timeout_seconds
+    request_timer = mp.add_timeout(timeout, function()
         abandon_request(generation, time)
     end)
 end
@@ -1378,6 +1417,7 @@ check_new_thumb = function()
 
     spawn_waiting = false
     spawn_working = true
+    helper_warm = spawned
     -- Copy-back rendered where CUVID resize failed: the decoder was the cause.
     decoder_resize_suspect = false
     move_file(tmp, options.thumbnail..".bgra")
@@ -1418,6 +1458,7 @@ check_new_thumb = function()
 end
 
 file_timer = mp.add_periodic_timer(file_check_period, function()
+    if seek_pending then request_seek() end
     if check_new_thumb() then
         draw(real_w, real_h, script_name)
     end
@@ -1557,8 +1598,9 @@ local function watch_changes()
             clear()
             terminate_helper()
             reset_request()
-            spawn(seek_time or mp.get_property_number("time-pos", 0))
-            file_timer:resume()
+            -- The request needs an owner. Otherwise the next hover seeks a
+            -- helper that has no pipe yet, and that seek is lost.
+            begin_request(seek_time or mp.get_property_number("time-pos", 0))
         else
             if rotate ~= last_rotate then
                 run("set video-rotate "..rotate)
@@ -1581,8 +1623,7 @@ local function watch_changes()
     last_has_vid = has_vid
 
     if not spawned and not disabled and options.spawn_first and resized then
-        spawn(mp.get_property_number("time-pos", 0))
-        file_timer:resume()
+        begin_request(mp.get_property_number("time-pos", 0))
     end
 end
 
@@ -1638,6 +1679,7 @@ local function file_load()
     decoder_resize_disabled = false
     decoder_resize_suspect = false
     helper_decoder_resize = nil
+    software_decode_until = nil
     terminate_helper()
     clear()
     reset_request()

@@ -1,5 +1,5 @@
 #[cfg(target_os = "windows")]
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 #[cfg(target_os = "windows")]
 use std::sync::Mutex;
 #[cfg(target_os = "windows")]
@@ -75,6 +75,92 @@ struct RifeTelemetry {
 #[cfg(any(target_os = "windows", test))]
 fn rife_state_path(pid: u32, kind: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("streamee-rife-{pid}-{kind}.json"))
+}
+
+/// Written by streamee_rife.py when the RIFE model does not start. MPV then
+/// keeps the filter as a pass-through and does not load it again by itself.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RifeStartupFailure {
+    pid: u32,
+    /// Time of the failure; identifies the report.
+    #[serde(default)]
+    failed_at: f64,
+    #[serde(default)]
+    error: String,
+}
+
+/// A report stays on disk when MPV moves to the next file, but the filter then
+/// starts again. Ignore the old report until that start had time to finish.
+#[cfg(any(target_os = "windows", test))]
+fn rife_failure_is_current(
+    failed_at: f64,
+    previous_file_failure: Option<f64>,
+    elapsed: Duration,
+) -> bool {
+    previous_file_failure != Some(failed_at) || elapsed >= RIFE_HEALTH_FAILURE_DEADLINE
+}
+
+/// How long to wait before each new start of a RIFE filter that failed to
+/// start. A temporary TensorRT error (such as "enqueue error" while the GPU
+/// is busy) usually clears in seconds. After the last delay the failure is
+/// final for this file.
+#[cfg(any(target_os = "windows", test))]
+const RIFE_RESTART_DELAYS: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+];
+
+#[cfg(any(target_os = "windows", test))]
+fn rife_restart_delay(attempts: usize) -> Option<Duration> {
+    RIFE_RESTART_DELAYS.get(attempts).copied()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_rife_startup_failure(bytes: &[u8], pid: u32) -> Option<RifeStartupFailure> {
+    serde_json::from_slice::<RifeStartupFailure>(bytes)
+        .ok()
+        .filter(|failure| failure.pid == pid)
+}
+
+#[cfg(target_os = "windows")]
+fn read_rife_startup_failure(pid: u32) -> Option<RifeStartupFailure> {
+    let bytes = std::fs::read(rife_state_path(pid, "failed")).ok()?;
+    parse_rife_startup_failure(&bytes, pid)
+}
+
+/// Load the RIFE filter again. MPV keeps a filter that failed as a permanent
+/// pass-through, and reuses that object when the list does not change. A
+/// toggle of the label disables the entry (MPV destroys the filter), and the
+/// second toggle enables it again (MPV creates a new filter at the same place
+/// in the list).
+#[cfg(target_os = "windows")]
+fn restart_rife_filter(pipe: HANDLE) -> bool {
+    let toggle = || MpvCommand {
+        command: vec![
+            serde_json::json!("vf"),
+            serde_json::json!("toggle"),
+            serde_json::json!("@streamee-rife"),
+        ],
+        request_id: None,
+    };
+    // Read the state after each toggle and do not trust the replies: a toggle
+    // that got no reply in time still runs, and MPV answers in order.
+    match inspect_rife_filter(pipe) {
+        Some(true) => {
+            let _ = send_command(pipe, &toggle());
+            if inspect_rife_filter(pipe) != Some(false) {
+                return false;
+            }
+        }
+        // An earlier attempt disabled the filter but could not enable it.
+        Some(false) => {}
+        None => return false,
+    }
+    let _ = send_command(pipe, &toggle());
+    inspect_rife_filter(pipe) == Some(true)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1283,6 +1369,61 @@ pub(crate) fn send_command(pipe: HANDLE, command: &MpvCommand) -> Option<MpvResp
     None
 }
 
+/// Attempts for a property that Streamee sets while MPV may still open a file.
+/// MPV then answers later than COMMAND_REPLY_TIMEOUT, or has no free pipe yet.
+#[cfg(target_os = "windows")]
+const STARTUP_PROPERTY_ATTEMPTS: usize = 3;
+
+#[cfg(target_os = "windows")]
+static MEDIA_TITLE_REQUEST: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "windows")]
+static AUDIO_TRACK_REQUEST: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "windows")]
+static SUBTITLE_TRACK_REQUEST: AtomicU64 = AtomicU64::new(0);
+
+/// Sets a property and tries again only when MPV does not answer. A refusal
+/// from MPV is final. `latest` numbers the requests for this property: an older
+/// request stops when a newer one starts, so it cannot replace the newer value.
+#[cfg(target_os = "windows")]
+fn set_property_until_answered(
+    latest: &AtomicU64,
+    property: &str,
+    value: serde_json::Value,
+    connect: impl Fn() -> Option<HANDLE>,
+) -> Result<(), String> {
+    let request = latest.fetch_add(1, Ordering::SeqCst) + 1;
+    let command = MpvCommand {
+        command: vec![
+            serde_json::json!("set_property"),
+            serde_json::json!(property),
+            value,
+        ],
+        request_id: None,
+    };
+    let mut failure = "MPV not connected";
+    for attempt in 1..=STARTUP_PROPERTY_ATTEMPTS {
+        if attempt > 1 && latest.load(Ordering::SeqCst) != request {
+            debug!("[MPV IPC] A newer {property} request replaced this one");
+            return Ok(());
+        }
+        // `connect` already waits for a pipe; without one the player is closed.
+        let Some(pipe) = connect() else {
+            break;
+        };
+        let response = send_command(pipe, &command);
+        unsafe {
+            let _ = CloseHandle(pipe);
+        }
+        match response.and_then(|response| response.error) {
+            Some(error) if error == "success" => return Ok(()),
+            Some(error) => return Err(error),
+            None => failure = "No response from MPV",
+        }
+        debug!("[MPV IPC] MPV did not answer {property}, attempt {attempt}");
+    }
+    Err(failure.to_string())
+}
+
 #[cfg(target_os = "windows")]
 #[derive(Debug)]
 struct MpvPlaylistIdentity {
@@ -2126,49 +2267,17 @@ pub fn get_player_chapters() -> Result<Vec<MpvChapter>, String> {
 pub fn set_player_track(track_type: &str, track_id: i32) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let pipe = match connect_to_mpv_pipe() {
-            Some(p) => p,
-            None => return Err("MPV not connected".to_string()),
+        let (property, latest) = match track_type {
+            "audio" => ("aid", &AUDIO_TRACK_REQUEST),
+            "sub" => ("sid", &SUBTITLE_TRACK_REQUEST),
+            other => return Err(format!("Unsupported track type: {}", other)),
         };
-
-        let property = match track_type {
-            "audio" => "aid",
-            "sub" => "sid",
-            other => {
-                unsafe {
-                    let _ = CloseHandle(pipe);
-                }
-                return Err(format!("Unsupported track type: {}", other));
-            }
-        };
-
         let value = if track_id < 0 {
-            serde_json::Value::String("no".to_string())
+            serde_json::json!("no")
         } else {
             serde_json::json!(track_id)
         };
-
-        let cmd = MpvCommand {
-            command: vec![
-                serde_json::json!("set_property"),
-                serde_json::json!(property),
-                value,
-            ],
-            request_id: None,
-        };
-
-        let result = send_command(pipe, &cmd);
-        unsafe {
-            let _ = CloseHandle(pipe);
-        }
-
-        match result {
-            Some(resp) if resp.error.as_deref().unwrap_or("success") == "success" => Ok(()),
-            Some(resp) => Err(resp
-                .error
-                .unwrap_or_else(|| "Failed to set track".to_string())),
-            None => Err("No response from MPV".to_string()),
-        }
+        set_property_until_answered(latest, property, value, connect_to_mpv_pipe_with_retry)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -2248,6 +2357,8 @@ pub fn load_subtitle_file(path: &str) -> Result<(), String> {
                     });
 
                 if let Some(track) = next_subtitle {
+                    // A track request that still waits must not replace this one.
+                    SUBTITLE_TRACK_REQUEST.fetch_add(1, Ordering::SeqCst);
                     let select_cmd = MpvCommand {
                         command: vec![
                             serde_json::json!("set_property"),
@@ -2342,6 +2453,8 @@ pub fn upsert_live_subtitle_file(path: &str) -> Result<(), String> {
                     },
                 );
             }
+            // A track request that still waits must not replace this one.
+            SUBTITLE_TRACK_REQUEST.fetch_add(1, Ordering::SeqCst);
             let _ = send_command(
                 pipe,
                 &MpvCommand {
@@ -2390,28 +2503,12 @@ pub fn upsert_live_subtitle_file(path: &str) -> Result<(), String> {
 pub fn set_media_title(title: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let pipe = connect_to_mpv_pipe().ok_or_else(|| "MPV not connected".to_string())?;
-        let cmd = MpvCommand {
-            command: vec![
-                serde_json::json!("set_property"),
-                serde_json::json!("force-media-title"),
-                serde_json::json!(title),
-            ],
-            request_id: None,
-        };
-
-        let result = send_command(pipe, &cmd);
-        unsafe {
-            let _ = CloseHandle(pipe);
-        }
-
-        match result {
-            Some(resp) if resp.error.as_deref().unwrap_or("success") == "success" => Ok(()),
-            Some(resp) => Err(resp
-                .error
-                .unwrap_or_else(|| "Failed to set media title".to_string())),
-            None => Err("No response from MPV".to_string()),
-        }
+        set_property_until_answered(
+            &MEDIA_TITLE_REQUEST,
+            "force-media-title",
+            serde_json::json!(title),
+            connect_to_mpv_pipe_with_retry,
+        )
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -2728,6 +2825,10 @@ pub fn start_player_watcher(app_handle: AppHandle) {
             let mut rife_health_started: Option<std::time::Instant> = None;
             let mut rife_health_last_report: Option<std::time::Instant> = None;
             let mut rife_health_last_state: Option<&'static str> = None;
+            let mut rife_restart_attempts = 0usize;
+            let mut rife_failure_seen_at: Option<std::time::Instant> = None;
+            let mut rife_last_failure: Option<f64> = None;
+            let mut rife_previous_file_failure: Option<f64> = None;
 
             // Get initial state before entering loop
             {
@@ -2901,6 +3002,9 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                                 rife_health_started = Some(std::time::Instant::now());
                                 rife_health_last_report = None;
                                 rife_health_last_state = None;
+                                rife_restart_attempts = 0;
+                                rife_failure_seen_at = None;
+                                rife_previous_file_failure = rife_last_failure;
                             }
                             let now = std::time::Instant::now();
                             let elapsed = rife_health_started
@@ -2909,90 +3013,207 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                             let report_due = rife_health_last_report
                                 .map(|reported| reported.elapsed() >= RIFE_HEALTH_REPORT_INTERVAL)
                                 .unwrap_or(true);
-                            match inspect_rife_filter(pipe) {
-                                Some(true) if elapsed >= RIFE_HEALTH_WARMUP => {
-                                    let container_fps = get_property_value(pipe, "container-fps")
-                                        .and_then(|value| value.as_f64());
-                                    let telemetry = read_rife_telemetry(mpv_pid);
-                                    let output_fps = telemetry
-                                        .as_ref()
-                                        .map(|value| value.source_fps + value.generated_fps);
-                                    let (status, state, message) = rife_health_details(
-                                        telemetry.as_ref(),
-                                        current_state.paused,
-                                    );
-                                    {
-                                        if rife_health_last_state != Some(state) || report_due {
-                                            let input_video =
-                                                get_property_value(pipe, "video-params");
-                                            let output_video =
-                                                get_property_value(pipe, "video-out-params");
+                            let startup_failure =
+                                read_rife_startup_failure(mpv_pid).filter(|failure| {
+                                    rife_failure_is_current(
+                                        failure.failed_at,
+                                        rife_previous_file_failure,
+                                        elapsed,
+                                    )
+                                });
+                            if let Some(failure) = startup_failure {
+                                rife_last_failure = Some(failure.failed_at);
+                                let reason: String = failure.error.chars().take(160).collect();
+                                let seen_at = *rife_failure_seen_at.get_or_insert(now);
+                                match rife_restart_delay(rife_restart_attempts) {
+                                    Some(delay) => {
+                                        let state = "startup_failed";
+                                        if rife_health_last_state != Some(state) {
                                             emit_rife_playback_status(
                                                 &app_handle,
                                                 pipe,
-                                                status,
+                                                "failed",
                                                 mpv_pid,
                                                 expected_multiplier,
                                                 &current_state.filename,
-                                                container_fps,
-                                                output_fps,
-                                                input_video,
-                                                output_video,
-                                                &message,
-                                                !current_state.paused
-                                                    && rife_health_last_state != Some(state),
-                                                telemetry.as_ref(),
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                &format!(
+                                                    "RIFE did not start ({reason}); trying again in {} s",
+                                                    delay.as_secs()
+                                                ),
+                                                true,
+                                                None,
+                                            );
+                                            rife_health_last_state = Some(state);
+                                            rife_health_last_report = Some(now);
+                                        }
+                                        if seen_at.elapsed() >= delay {
+                                            rife_restart_attempts += 1;
+                                            rife_failure_seen_at = None;
+                                            // Remove the report first: the new filter can fail
+                                            // and write a new one before the toggle returns.
+                                            let report_path = rife_state_path(mpv_pid, "failed");
+                                            let report = std::fs::read(&report_path);
+                                            let _ = std::fs::remove_file(&report_path);
+                                            let restarted = restart_rife_filter(pipe);
+                                            if let (false, false, Ok(report)) =
+                                                (restarted, report_path.exists(), report)
+                                            {
+                                                // Keep the failure for the next attempt.
+                                                let _ = std::fs::write(&report_path, report);
+                                            }
+                                            let message = format!(
+                                                "RIFE is starting again (attempt {} of {})",
+                                                rife_restart_attempts,
+                                                RIFE_RESTART_DELAYS.len()
+                                            );
+                                            warn!(
+                                                event = "rife.session_restart",
+                                                source = "backend",
+                                                subsystem = "rife.playback",
+                                                status = if restarted { "Restarted" } else { "Failed" },
+                                                playback_session_id = mpv_pid,
+                                                multiplier = expected_multiplier,
+                                                attempt = rife_restart_attempts,
+                                                restarted,
+                                                error = %reason,
+                                                filename = %current_state.filename,
+                                                "[RIFE] Restarting the filter after a startup failure"
+                                            );
+                                            if restarted {
+                                                show_hdr_message(pipe, &message);
+                                                publish_rife_playback_status(
+                                                    &app_handle,
+                                                    serde_json::json!({
+                                                        "status": "pending",
+                                                        "pid": mpv_pid,
+                                                        "multiplier": expected_multiplier,
+                                                        "filename": &current_state.filename,
+                                                        "message": message,
+                                                    }),
+                                                );
+                                                rife_health_started = Some(now);
+                                                rife_health_last_state = None;
+                                                rife_health_last_report = None;
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        let state = "startup_exhausted";
+                                        if rife_health_last_state != Some(state) || report_due {
+                                            emit_rife_playback_status(
+                                                &app_handle,
+                                                pipe,
+                                                "failed",
+                                                mpv_pid,
+                                                expected_multiplier,
+                                                &current_state.filename,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                &format!(
+                                                    "RIFE did not start after {} attempts ({reason})",
+                                                    RIFE_RESTART_DELAYS.len() + 1
+                                                ),
+                                                rife_health_last_state != Some(state),
+                                                None,
                                             );
                                             rife_health_last_state = Some(state);
                                             rife_health_last_report = Some(now);
                                         }
                                     }
                                 }
-                                Some(false) if elapsed >= RIFE_HEALTH_WARMUP => {
-                                    let state = "disabled";
-                                    if rife_health_last_state != Some(state) || report_due {
-                                        emit_rife_playback_status(
-                                            &app_handle,
-                                            pipe,
-                                            "failed",
-                                            mpv_pid,
-                                            expected_multiplier,
-                                            &current_state.filename,
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            "The RIFE filter is present but disabled",
-                                            rife_health_last_state != Some(state),
-                                            None,
+                            } else {
+                                match inspect_rife_filter(pipe) {
+                                    Some(true) if elapsed >= RIFE_HEALTH_WARMUP => {
+                                        let container_fps =
+                                            get_property_value(pipe, "container-fps")
+                                                .and_then(|value| value.as_f64());
+                                        let telemetry = read_rife_telemetry(mpv_pid);
+                                        let output_fps = telemetry
+                                            .as_ref()
+                                            .map(|value| value.source_fps + value.generated_fps);
+                                        let (status, state, message) = rife_health_details(
+                                            telemetry.as_ref(),
+                                            current_state.paused,
                                         );
-                                        rife_health_last_state = Some(state);
-                                        rife_health_last_report = Some(now);
+                                        {
+                                            if rife_health_last_state != Some(state) || report_due {
+                                                let input_video =
+                                                    get_property_value(pipe, "video-params");
+                                                let output_video =
+                                                    get_property_value(pipe, "video-out-params");
+                                                emit_rife_playback_status(
+                                                    &app_handle,
+                                                    pipe,
+                                                    status,
+                                                    mpv_pid,
+                                                    expected_multiplier,
+                                                    &current_state.filename,
+                                                    container_fps,
+                                                    output_fps,
+                                                    input_video,
+                                                    output_video,
+                                                    &message,
+                                                    !current_state.paused
+                                                        && rife_health_last_state != Some(state),
+                                                    telemetry.as_ref(),
+                                                );
+                                                rife_health_last_state = Some(state);
+                                                rife_health_last_report = Some(now);
+                                            }
+                                        }
                                     }
-                                }
-                                None if elapsed >= RIFE_HEALTH_FAILURE_DEADLINE => {
-                                    let state = "missing";
-                                    if rife_health_last_state != Some(state) || report_due {
-                                        emit_rife_playback_status(
-                                            &app_handle,
-                                            pipe,
-                                            "failed",
-                                            mpv_pid,
-                                            expected_multiplier,
-                                            &current_state.filename,
-                                            None,
-                                            None,
-                                            None,
-                                            None,
-                                            "The RIFE filter did not initialize",
-                                            rife_health_last_state != Some(state),
-                                            None,
-                                        );
-                                        rife_health_last_state = Some(state);
-                                        rife_health_last_report = Some(now);
+                                    Some(false) if elapsed >= RIFE_HEALTH_WARMUP => {
+                                        let state = "disabled";
+                                        if rife_health_last_state != Some(state) || report_due {
+                                            emit_rife_playback_status(
+                                                &app_handle,
+                                                pipe,
+                                                "failed",
+                                                mpv_pid,
+                                                expected_multiplier,
+                                                &current_state.filename,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                "The RIFE filter is present but disabled",
+                                                rife_health_last_state != Some(state),
+                                                None,
+                                            );
+                                            rife_health_last_state = Some(state);
+                                            rife_health_last_report = Some(now);
+                                        }
                                     }
+                                    None if elapsed >= RIFE_HEALTH_FAILURE_DEADLINE => {
+                                        let state = "missing";
+                                        if rife_health_last_state != Some(state) || report_due {
+                                            emit_rife_playback_status(
+                                                &app_handle,
+                                                pipe,
+                                                "failed",
+                                                mpv_pid,
+                                                expected_multiplier,
+                                                &current_state.filename,
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                                "The RIFE filter did not initialize",
+                                                rife_health_last_state != Some(state),
+                                                None,
+                                            );
+                                            rife_health_last_state = Some(state);
+                                            rife_health_last_report = Some(now);
+                                        }
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
                             }
                         }
                     }
@@ -3610,7 +3831,7 @@ pub fn start_player_watcher(app_handle: AppHandle) {
                 EXPECTED_RIFE_MULTIPLIER.store(0, Ordering::SeqCst);
             }
             clear_rife_playback_status(mpv_pid);
-            for kind in ["status", "control"] {
+            for kind in ["status", "control", "failed"] {
                 let _ = std::fs::remove_file(rife_state_path(mpv_pid, kind));
             }
             let _ =
@@ -3656,6 +3877,44 @@ mod smart_next_tests {
         should_request_smart_next, SmartEpisodeDirection, SmartEpisodeTarget,
         SmartNextPendingRequest,
     };
+
+    #[test]
+    fn rife_startup_failure_is_read_only_for_its_own_player() {
+        let report = br#"{"pid":123,"failedAt":1000.5,"error":"operator (): enqueue error"}"#;
+        let failure = super::parse_rife_startup_failure(report, 123).expect("failure report");
+        assert_eq!(failure.error, "operator (): enqueue error");
+        assert_eq!(failure.failed_at, 1000.5);
+        assert!(super::parse_rife_startup_failure(report, 456).is_none());
+        assert!(super::parse_rife_startup_failure(b"{", 123).is_none());
+    }
+
+    #[test]
+    fn rife_failure_of_the_previous_file_does_not_count_for_the_next_file() {
+        let second = std::time::Duration::from_secs(1);
+        assert!(super::rife_failure_is_current(10.0, None, second));
+        assert!(!super::rife_failure_is_current(10.0, Some(10.0), second));
+        assert!(super::rife_failure_is_current(11.0, Some(10.0), second));
+        // The filter did not start again: the old failure still applies.
+        assert!(super::rife_failure_is_current(
+            10.0,
+            Some(10.0),
+            super::RIFE_HEALTH_FAILURE_DEADLINE
+        ));
+    }
+
+    #[test]
+    fn rife_restart_backs_off_and_then_stops() {
+        assert_eq!(
+            super::rife_restart_delay(0),
+            Some(std::time::Duration::from_secs(3))
+        );
+        assert!(super::rife_restart_delay(1) > super::rife_restart_delay(0));
+        assert!(super::rife_restart_delay(2) > super::rife_restart_delay(1));
+        assert_eq!(
+            super::rife_restart_delay(super::RIFE_RESTART_DELAYS.len()),
+            None
+        );
+    }
 
     #[test]
     fn rife_health_reports_fallback_instead_of_nominal_output_rate() {
@@ -4376,6 +4635,141 @@ mod session_end_tests {
         unsafe {
             let _ = CloseHandle(pipe);
         }
+        server.join().unwrap();
+    }
+
+    /// A player with one RIFE filter. It runs every command, but gives no reply
+    /// to the toggles whose number is in `silent`.
+    fn serve_filter(
+        enabled: bool,
+        silent: &'static [usize],
+        ignore_toggles: bool,
+    ) -> (String, std::thread::JoinHandle<(bool, usize)>) {
+        let name = format!(r"\\.\pipe\streamee-ipc-test-{}", uuid::Uuid::new_v4());
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let server = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(wide.as_ptr()),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                4096,
+                4096,
+                0,
+                None,
+            )
+        };
+        assert!(!server.is_invalid());
+        let raw = server.0 as usize;
+        let thread = std::thread::spawn(move || {
+            let server = HANDLE(raw as *mut std::ffi::c_void);
+            let (mut enabled, mut toggles) = (enabled, 0usize);
+            unsafe {
+                let _ = ConnectNamedPipe(server, None);
+                let mut buffer = [0u8; 1024];
+                let mut read = 0u32;
+                while ReadFile(server, Some(&mut buffer), Some(&mut read), None).is_ok() && read > 0
+                {
+                    let command: serde_json::Value =
+                        serde_json::from_slice(&buffer[..read as usize]).unwrap();
+                    if command["command"][0] == "vf" {
+                        toggles += 1;
+                        enabled ^= !ignore_toggles;
+                        if silent.contains(&toggles) {
+                            continue;
+                        }
+                    }
+                    let reply = serde_json::json!({
+                        "request_id": command["request_id"],
+                        "error": "success",
+                        "data": [{"label": "streamee-rife", "enabled": enabled}],
+                    });
+                    let mut written = 0u32;
+                    let _ = WriteFile(
+                        server,
+                        Some(format!("{reply}\n").as_bytes()),
+                        Some(&mut written),
+                        None,
+                    );
+                }
+                let _ = CloseHandle(server);
+            }
+            (enabled, toggles)
+        });
+        (name, thread)
+    }
+
+    #[test]
+    fn a_rife_restart_never_leaves_the_filter_off_after_a_late_reply() {
+        for (enabled, silent, ignore_toggles, restarted, result) in [
+            (true, &[][..], false, true, (true, 2)),
+            // Either reply is late, but both toggles run.
+            (true, &[1][..], false, true, (true, 2)),
+            (true, &[2][..], false, true, (true, 2)),
+            // An earlier attempt left the filter off: enable it only.
+            (false, &[][..], false, true, (true, 1)),
+            // MPV refuses the toggle.
+            (true, &[][..], true, false, (true, 1)),
+        ] {
+            let (name, server) = serve_filter(enabled, silent, ignore_toggles);
+            let pipe = connect(&name);
+            assert_eq!(restart_rife_filter(pipe), restarted, "silent={silent:?}");
+            unsafe {
+                let _ = CloseHandle(pipe);
+            }
+            assert_eq!(server.join().unwrap(), result, "silent={silent:?}");
+        }
+    }
+
+    #[test]
+    fn a_property_is_sent_again_when_a_busy_player_does_not_answer() {
+        let (silent, silent_server) = serve_once(|_| None);
+        let (ready, ready_server) =
+            serve_once(|id| Some(format!("{{\"request_id\":{id},\"error\":\"success\"}}\n")));
+        let names = std::sync::Mutex::new(vec![ready, silent]);
+        let latest = AtomicU64::new(0);
+        let result = set_property_until_answered(&latest, "sid", serde_json::json!(3), || {
+            names.lock().unwrap().pop().map(|name| connect(&name))
+        });
+        assert_eq!(result, Ok(()));
+        assert!(names.lock().unwrap().is_empty(), "both attempts must run");
+        silent_server.join().unwrap();
+        ready_server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_property_and_a_closed_player_are_not_tried_again() {
+        let (refusing, server) = serve_once(|id| {
+            Some(format!(
+                "{{\"request_id\":{id},\"error\":\"property unavailable\"}}\n"
+            ))
+        });
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let latest = AtomicU64::new(0);
+        let result = set_property_until_answered(&latest, "sid", serde_json::json!(3), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some(connect(&refusing))
+        });
+        assert_eq!(result, Err("property unavailable".to_string()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let result = set_property_until_answered(&latest, "sid", serde_json::json!(3), || None);
+        assert_eq!(result, Err("MPV not connected".to_string()));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_older_property_request_does_not_replace_a_newer_one() {
+        let (silent, server) = serve_once(|_| None);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let latest = AtomicU64::new(0);
+        let result = set_property_until_answered(&latest, "sid", serde_json::json!(3), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            // The user selects another track while the first request waits.
+            latest.fetch_add(1, Ordering::SeqCst);
+            Some(connect(&silent))
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         server.join().unwrap();
     }
 

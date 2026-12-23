@@ -1042,6 +1042,37 @@ def raise_playback_priority():
         core.log_message(vs.MESSAGE_TYPE_WARNING, f"RIFE playback priority unchanged: {error}")
 
 
+def report_startup_failure(error, directory=None, pid=None, wall_clock=wall_time):
+    """Tell Streamee that the RIFE model did not start in this player.
+
+    MPV keeps a filter that failed in its list as a pass-through and does not
+    load it again. A temporary TensorRT error (for example "enqueue error"
+    while the GPU is busy) would then stop interpolation for the full
+    playback. Streamee reads this file and loads the filter again.
+    """
+    pid = pid or os.getpid()
+    directory = directory or os.environ.get("STREAMEE_RIFE_STATE_DIR", tempfile.gettempdir())
+    path = os.path.join(directory, f"streamee-rife-{pid}-failed.json")
+    temporary = path + ".tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8") as output:
+            json.dump({"pid": pid, "failedAt": wall_clock(), "error": str(error)[:500]}, output)
+        os.replace(temporary, path)
+    except (OSError, ValueError):
+        pass
+    return path
+
+
+def clear_startup_failure(directory=None, pid=None):
+    """Remove an earlier failure report after the model starts."""
+    pid = pid or os.getpid()
+    directory = directory or os.environ.get("STREAMEE_RIFE_STATE_DIR", tempfile.gettempdir())
+    try:
+        os.remove(os.path.join(directory, f"streamee-rife-{pid}-failed.json"))
+    except OSError:
+        pass
+
+
 if realtime_playback:
     raise_playback_priority()
 playback_bridge = RifePlaybackBridge() if realtime_playback else None
@@ -1182,16 +1213,24 @@ backend.output_format = 1
 backend.use_cuda_graph = True
 backend.workspace = None
 
-smooth = RIFE(
-    rgb,
-    multi=multiplier,
-    scale=rife_scale,
-    model=model_number(model_name),
-    backend=backend,
-    ensemble=False,
-    video_player=True,
-    _implementation=1,
-)
+try:
+    smooth = RIFE(
+        rgb,
+        multi=multiplier,
+        scale=rife_scale,
+        model=model_number(model_name),
+        backend=backend,
+        ensemble=False,
+        video_player=True,
+        _implementation=1,
+    )
+except Exception as error:
+    if realtime_playback:
+        report_startup_failure(error)
+    raise
+else:
+    if realtime_playback:
+        clear_startup_failure()
 if stage_clock:
     smooth = stage_clock.stamp(smooth, "rife")
 

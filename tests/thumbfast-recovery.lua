@@ -34,6 +34,7 @@ local function session(hdr, color, track, extra)
         return t
     end
     local files = {}
+    local pipe = {open=true, names={}}
     local fake = {
         utils={getpid=function() return 654321 end,
             format_json=native_utils.format_json,
@@ -82,8 +83,15 @@ local function session(hdr, color, track, extra)
             end, close=function() luts[path]=table.concat(chunks) end}
         end
         assert(path:find("pipe", 1, true), "unexpected file access")
-        return {seek=function() return 0 end, write=function(_, command) seeks[#seeks+1]=command end,
-            flush=function() end, close=function() end}
+        if not pipe.open then return nil end
+        pipe.names[#pipe.names+1]=path
+        return {seek=function() return 0 end,
+            write=function(self, command)
+                if pipe.broken then return nil, "Broken pipe" end
+                seeks[#seeks+1]=command
+                return self
+            end,
+            flush=function() return true end, close=function() end}
     end
     os.remove=function(path) files[path]=nil; return true end
     os.rename=function(from, to) files[to]=files[from]; files[from]=nil; return true end
@@ -100,13 +108,31 @@ local function session(hdr, color, track, extra)
         end
         files[assert(output)]=288*162*4
     end
-    local function render()
-        write_frame()
+    local function tick()
         for _, t in ipairs(timers) do
             if t.period==1/60 and t.enabled then t.callback() end
         end
     end
+    local function render()
+        write_frame()
+        tick()
+    end
+    -- The request watchdog is the newest enabled timer of one second or more.
+    local function watchdog()
+        for i=#timers, 1, -1 do
+            local t=timers[i]
+            if t.enabled and t.period>=1 then return t end
+        end
+    end
+    local function expire()
+        local t=assert(watchdog(), "a request must have a watchdog")
+        t.enabled=false
+        clock=clock+t.period
+        t.callback()
+    end
     return {hover=hover, render=render, write_frame=write_frame, helpers=helpers, logs=logs, seeks=seeks, osd=osd, luts=luts,
+        pipe=pipe, tick=tick, watchdog=watchdog, expire=expire,
+        hide=function() messages.clear() end,
         advance=function() clock=clock+2 end,
         cleanup=function()
             events.shutdown()
@@ -319,6 +345,66 @@ local function tests()
     s.render()
     assert(s.logs[#s.logs]:find("request_time=20.000", 1, true), "stale callback must not cancel recovery")
     s.cleanup()
+
+    -- An overloaded computer can need seconds to start a helper. The cold
+    -- limit must cover that, or each helper is stopped before its first frame.
+    s=session(true)
+    s.hover(10)
+    local cold=s.watchdog().period
+    assert(cold>=8, "a cold start needs a long limit: "..cold)
+    s.hover(20)
+    assert(#s.helpers==1, "a slow cold start must not be restarted by a new hover")
+    s.render()
+    assert(s.seeks[#s.seeks]:find("seek 20 ", 1, true), "the first frame must release the newest hover")
+    assert(s.watchdog().period<cold, "a warm helper needs a shorter limit")
+    s.cleanup()
+
+    -- A stuck GPU decoder must not stop the next helper too, and the same
+    -- position must recover without another hover (a paused OSC sends none).
+    s=session(true)
+    local function pipe_name(helper)
+        for _, arg in ipairs(helper.args) do
+            local name=arg:match("^%-%-input%-ipc%-server=(.+)")
+            if name then return name end
+        end
+    end
+    s.hover(10); s.expire()
+    assert(#s.helpers==2 and has_arg(s.helpers[2], "--start=10"), "a timeout must retry the visible position")
+    assert(has_arg(s.helpers[2], "--hwdec=no") and not has_arg(s.helpers[2], "--vd=hevc_cuvid"),
+        "a timeout must move the retry to CPU decoding")
+    assert(has_arg(s.helpers[2], "--hr-seek=no"), "4K CPU decoding must use keyframe previews")
+    assert(pipe_name(s.helpers[1])~=pipe_name(s.helpers[2]), "each helper needs its own pipe name")
+    s.render(); s.hover(30)
+    assert(s.pipe.names[#s.pipe.names]:find(pipe_name(s.helpers[2]), 1, true), "seeks must use the live helper's pipe")
+    s.cleanup()
+
+    s=session()
+    s.hover(10); s.expire(); s.expire()
+    assert(#s.helpers==2, "the same position must not restart helpers without end")
+    s.cleanup()
+
+    s=session()
+    s.hover(10); s.hide(); s.expire()
+    assert(#s.helpers==1, "a hidden preview must not start another helper")
+    s.cleanup()
+
+    -- A busy or broken pipe must not lose the seek of a warm helper.
+    for _, fault in ipairs({"closed", "broken"}) do
+        s=session()
+        -- A real cold helper has no pipe during its first request.
+        if fault=="closed" then s.pipe.open=false end
+        s.hover(10); s.render()
+        if fault=="broken" then s.pipe.broken=true end
+        local sent=#s.seeks
+        s.hover(20); s.tick()
+        assert(#s.seeks==sent, "the test pipe must reject the seek")
+        s.pipe.open, s.pipe.broken=true, false
+        s.tick()
+        assert(#s.seeks==sent+1 and s.seeks[#s.seeks]:find("seek 20 ", 1, true), fault.." pipe must get the seek again")
+        s.tick()
+        assert(#s.seeks==sent+1, "a delivered seek must not repeat")
+        s.cleanup()
+    end
 end
 
 local ok, message=pcall(tests)
